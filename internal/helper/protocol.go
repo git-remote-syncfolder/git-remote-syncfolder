@@ -1,0 +1,207 @@
+// Package helper is the Git remote helper for syncfolder:: URLs: the protocol,
+// the private cache that fetches peer logs, and push.
+package helper
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
+)
+
+// helper serves one remote-helper session for a remote and its folder.
+type helper struct {
+	f      folder.Folder
+	remote string
+	self   string // checkout ID; empty without a named remote
+	gitDir string // working repo's common dir; empty outside a repo
+	temp   string // temporary cache dir without a checkout ID
+	c      *cache
+	st     *state
+	dryRun bool
+}
+
+// Run serves one remote-helper session on stdin and stdout, as Git starts it.
+func Run(remote, url string) error {
+	h, err := newHelper(remote, url)
+	if err != nil {
+		return err
+	}
+	defer h.close()
+	return h.serve(bufio.NewReader(os.Stdin), bufio.NewWriter(os.Stdout))
+}
+
+// warn prints a warning on stderr.
+func warn(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "git-remote-syncfolder: "+format+"\n", a...)
+}
+
+// newHelper prepares a session; a named remote gets a checkout ID on first use.
+func newHelper(remote, url string) (*helper, error) {
+	if rest, ok := strings.CutPrefix(url, "~"); ok && (rest == "" || rest[0] == '/') {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		url = home + rest
+	}
+	path, err := filepath.Abs(url)
+	if err != nil {
+		return nil, err
+	}
+	h := &helper{f: folder.Folder(path), remote: remote}
+	if os.Getenv("GIT_DIR") == "" {
+		return h, nil
+	}
+	if h.gitDir, err = git.Working.Run("rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
+		return nil, err
+	}
+	if _, err := git.Working.Run("config", "remote."+remote+".url"); err != nil {
+		return h, nil
+	}
+	if h.self, _ = git.Working.Run("config", "remote."+remote+".syncfolderid"); h.self != "" {
+		return h, nil
+	}
+	if _, err := git.Working.Run("config", "remote."+remote+".prune", "true"); err != nil {
+		return nil, err
+	}
+	return h, h.newID()
+}
+
+// newID gives the checkout a new random ID.
+func (h *helper) newID() error {
+	b := make([]byte, 16)
+	rand.Read(b)
+	h.self = hex.EncodeToString(b)
+	_, err := git.Working.Run("config", "remote."+h.remote+".syncfolderid", h.self)
+	return err
+}
+
+// refresh locks and refreshes the cache, which is temporary without a checkout ID.
+func (h *helper) refresh() (err error) {
+	if h.c == nil {
+		dir := filepath.Join(h.gitDir, "syncfolder", h.self)
+		if h.self == "" {
+			if h.temp, err = os.MkdirTemp("", "git-remote-syncfolder-"); err != nil {
+				return err
+			}
+			dir = h.temp
+		}
+		if h.c, err = openCache(dir, h.f, h.self, h.format()); err != nil {
+			return err
+		}
+	}
+	h.st, err = h.c.refresh()
+	return err
+}
+
+// format returns the folder's object format, else the working repo's.
+func (h *helper) format() string {
+	f, _ := h.f.Format()
+	if f == "" && h.gitDir != "" {
+		f, _ = git.Working.Run("rev-parse", "--show-object-format")
+	}
+	return f
+}
+
+// close releases the cache and removes a temporary one.
+func (h *helper) close() {
+	if h.c != nil {
+		h.c.lock.Close()
+	}
+	if h.temp != "" {
+		os.RemoveAll(h.temp)
+	}
+}
+
+// serve runs the remote-helper protocol on in and out.
+func (h *helper) serve(in *bufio.Reader, out *bufio.Writer) error {
+	for {
+		line, err := in.ReadString('\n')
+		line = strings.TrimSuffix(line, "\n")
+		if line == "" {
+			return nil
+		}
+		switch cmd, arg, _ := strings.Cut(line, " "); cmd {
+		case "capabilities":
+			fmt.Fprint(out, "connect\npush\noption\n\n")
+		case "option":
+			fmt.Fprintln(out, h.option(arg))
+		case "connect":
+			if arg == "git-upload-pack" {
+				return h.uploadPack(out)
+			}
+			fmt.Fprintln(out, "fallback")
+		case "list":
+			err = h.list(out)
+		case "push":
+			err = h.push(arg, in, out)
+		default:
+			err = fmt.Errorf("unknown command %q", line)
+		}
+		if err != nil {
+			return err
+		}
+		if err := out.Flush(); err != nil {
+			return err
+		}
+	}
+}
+
+// option handles "option <name> <value>"; pushes are always atomic.
+func (h *helper) option(arg string) string {
+	switch name, value, _ := strings.Cut(arg, " "); name {
+	case "dry-run":
+		h.dryRun = value == "true"
+		return "ok"
+	case "atomic":
+		return "ok"
+	}
+	return "unsupported"
+}
+
+// uploadPack refreshes the cache and serves it with git upload-pack.
+func (h *helper) uploadPack(out *bufio.Writer) error {
+	if _, err := os.Stat(string(h.f)); err != nil {
+		return err
+	}
+	if err := h.refresh(); err != nil {
+		return err
+	}
+	h.c.lock.Close()
+	fmt.Fprintln(out)
+	if err := out.Flush(); err != nil {
+		return err
+	}
+	cmd := h.c.Command("-c", "uploadpack.hideRefs=refs/syncfolder", "-c", "uploadpack.allowFilter=true",
+		"-c", "uploadpack.allowAnySHA1InWant=true", "upload-pack", h.c.dir)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// list answers "list for-push" from a refreshed cache, which stays locked until the push ends.
+func (h *helper) list(out io.Writer) error {
+	if err := h.refresh(); err != nil {
+		return err
+	}
+	values := h.st.view.Values()
+	for _, ref := range slices.Sorted(maps.Keys(values)) {
+		if v := values[ref]; eventlog.IsObject(v) {
+			fmt.Fprintln(out, v, ref)
+		} else {
+			fmt.Fprintf(out, "@%s %s\n", v, ref)
+		}
+	}
+	fmt.Fprintln(out)
+	return nil
+}

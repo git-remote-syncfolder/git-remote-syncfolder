@@ -1,0 +1,169 @@
+// Package folder is the synced folder's layout: format markers, README.txt, the
+// shared object store and one checkout repo per checkout.
+package folder
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
+)
+
+// Folder is the path of a synced folder.
+type Folder string
+
+// readme is written once into a new folder.
+const readme = `This folder is a Git remote managed by git-remote-syncfolder.
+Do not edit, move or delete files in it; use Git with a syncfolder:: URL.
+https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder
+`
+
+var checkoutRepoName = regexp.MustCompile(`^[0-9a-f]{32}\.git$`)
+
+// Path joins elem to the folder's path.
+func (f Folder) Path(elem ...string) string {
+	return filepath.Join(append([]string{string(f)}, elem...)...)
+}
+
+// Repo returns the checkout repo of id.
+func (f Folder) Repo(id string) git.Repo { return git.Bare(f.Path(id + ".git")) }
+
+// entries lists the names in the folder matching keep; a missing folder is empty.
+func (f Folder) entries(keep func(fs.DirEntry) bool) ([]string, error) {
+	des, err := os.ReadDir(string(f))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var names []string
+	for _, de := range des {
+		if keep(de) {
+			names = append(names, de.Name())
+		}
+	}
+	return names, err
+}
+
+// IDs lists the checkout IDs with a repo in the folder; anything else is ignored.
+func (f Folder) IDs() ([]string, error) {
+	names, err := f.entries(func(de fs.DirEntry) bool { return de.IsDir() && checkoutRepoName.MatchString(de.Name()) })
+	for i, name := range names {
+		names[i] = strings.TrimSuffix(name, ".git")
+	}
+	return names, err
+}
+
+// Format returns the object format named by the folder's format-v1-<format>
+// marker, or "" for a new folder.
+func (f Folder) Format() (string, error) {
+	markers, err := f.entries(func(de fs.DirEntry) bool { return strings.HasPrefix(de.Name(), "format-") })
+	if err != nil || len(markers) == 0 {
+		return "", err
+	}
+	format, _ := strings.CutPrefix(markers[0], "format-v1-")
+	if len(markers) > 1 || format != "sha1" && format != "sha256" {
+		return "", fmt.Errorf("%s has format markers %s; this version of git-remote-syncfolder only reads one of format-v1-sha1 or format-v1-sha256", f, strings.Join(markers, ", "))
+	}
+	return format, nil
+}
+
+// Create sets up a new folder for the object format; it never rewrites existing files.
+func (f Folder) Create(format string) error {
+	if err := os.MkdirAll(f.Path("objects", "pack"), 0o777); err != nil {
+		return err
+	}
+	if err := createFile(f.Path("README.txt"), readme); err != nil {
+		return err
+	}
+	return createFile(f.Path("format-v1-"+format), "")
+}
+
+// createFile writes a file unless it exists.
+func createFile(path, content string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(content)
+	return errors.Join(err, file.Close())
+}
+
+// InitCheckout creates the checkout repo of id unless it is complete: the
+// empty tree for events is written before the alternates, so it never
+// freshens a shared pack.
+func (f Folder) InitCheckout(id, format string) error {
+	dir := f.Path(id + ".git")
+	alternates := filepath.Join(dir, "objects", "info", "alternates")
+	if _, err := os.Stat(alternates); err == nil {
+		return nil
+	}
+	args := []string{"init", "-q", "--bare", "--template=", "--object-format=" + format}
+	if git.AtLeast(2, 45) {
+		args = append(args, "--ref-format=files")
+	}
+	g := git.Bare(dir)
+	if _, err := g.Run(args...); err != nil {
+		return err
+	}
+	if _, err := g.Run("config", "gc.auto", "0"); err != nil {
+		return err
+	}
+	if _, err := g.Run("mktree"); err != nil {
+		return err
+	}
+	return os.WriteFile(alternates, []byte("../../objects\n"), 0o666)
+}
+
+// ICloudPending reports whether the folder holds iCloud placeholders (.<name>.icloud) of files not yet downloaded.
+func (f Folder) ICloudPending() bool {
+	found := false
+	filepath.WalkDir(string(f), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(d.Name(), ".") && strings.HasSuffix(d.Name(), ".icloud") {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+// RemoveLocks deletes stale *.lock files left by a crash in a repo.
+func RemoveLocks(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".lock") {
+			err = os.Remove(path)
+		}
+		return err
+	})
+}
+
+// WritePack packs the objects of revs (rev-list input) into the store,
+// staging the files in dir; g must reach all objects.
+func (f Folder) WritePack(g git.Repo, dir, revs string) error {
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		return err
+	}
+	hash, err := g.Pipe(revs, "-c", "pack.writeReverseIndex=true", "pack-objects", "--revs", "-q", filepath.Join(dir, "pack"))
+	if err != nil {
+		return err
+	}
+	for _, ext := range []string{".pack", ".rev", ".idx"} {
+		name := "pack-" + hash + ext
+		src, dst := filepath.Join(dir, name), f.Path("objects", "pack", name)
+		move := os.Rename
+		if _, err := os.Stat(dst); err == nil {
+			move = func(src, _ string) error { return os.Remove(src) }
+		}
+		if err := move(src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
