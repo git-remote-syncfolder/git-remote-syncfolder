@@ -4,7 +4,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"runtime/debug"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/helper"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/version"
@@ -12,11 +11,7 @@ import (
 
 func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "-v" || os.Args[1] == "--version") {
-		var v string
-		if info, ok := debug.ReadBuildInfo(); ok {
-			v = info.Main.Version
-		}
-		fmt.Println("git-remote-syncfolder", version.Format(v))
+		fmt.Println("git-remote-syncfolder", version.Display())
 		return
 	}
 	if len(os.Args) != 3 {

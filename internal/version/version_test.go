@@ -16,3 +16,11 @@ func TestFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayStamp(t *testing.T) {
+	Stamp = "2026-12-04_abcdef12"
+	t.Cleanup(func() { Stamp = "" })
+	if got := Display(); got != Stamp {
+		t.Errorf("Display() = %q, want %q", got, Stamp)
+	}
+}
