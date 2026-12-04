@@ -55,8 +55,10 @@ func (h *helper) apply(specs []pushSpec) error {
 	if err != nil {
 		return err
 	}
-	if f, err := h.f.Format(); err != nil || (f != "" && f != format) {
-		return cmp.Or(err, fmt.Errorf("the folder holds %s objects, this repository %s", f, format))
+	if f, err := h.f.Format(); err != nil {
+		return err
+	} else if f != "" && f != format {
+		return fmt.Errorf("the folder holds %s objects, this repository %s", f, format)
 	}
 	objects, err := git.Working.Run("rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {

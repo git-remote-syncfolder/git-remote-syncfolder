@@ -32,18 +32,17 @@ func TestFolderFormat(t *testing.T) {
 		fails   bool
 	}{
 		{nil, "", false},
-		{[]string{"format-v1-sha1"}, "sha1", false},
-		{[]string{"format-v1-sha256"}, "sha256", false},
-		{[]string{"format-v1-sha1", "format-v1-sha256"}, "", true},
-		{[]string{"format-v2"}, "", true},
-		{[]string{"format-v1-sha1", "format-v2-sha1"}, "", true},
-		{[]string{"format-v1-md5"}, "", true},
+		{[]string{MarkerPrefix + "v1-sha1"}, "sha1", false},
+		{[]string{MarkerPrefix + "v1-sha256"}, "sha256", false},
+		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v1-sha256"}, "", true},
+		{[]string{MarkerPrefix + "v2"}, "", true},
+		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v2-sha1"}, "", true},
+		{[]string{MarkerPrefix + "v1-md5"}, "", true},
 	} {
 		f := Folder(t.TempDir())
 		for _, m := range tc.markers {
 			os.WriteFile(f.Path(m), nil, 0o666)
 		}
-		os.WriteFile(f.Path(".format-v1-sha1.icloud"), nil, 0o666)
 		got, err := f.Format()
 		if got != tc.want || (err != nil) != tc.fails {
 			t.Errorf("markers %v: format = %q, %v", tc.markers, got, err)
@@ -61,7 +60,7 @@ func TestFolderCreate(t *testing.T) {
 	if b, _ := os.ReadFile(f.Path("README.txt")); string(b) != readme {
 		t.Fatalf("README.txt = %q", b)
 	}
-	if b, err := os.ReadFile(f.Path("format-v1-sha256")); err != nil || len(b) != 0 {
+	if b, err := os.ReadFile(f.Path(MarkerPrefix + "v1-sha256")); err != nil || len(b) != 0 {
 		t.Fatalf("marker = %q, %v", b, err)
 	}
 	if fi, err := os.Stat(f.Path("objects", "pack")); err != nil || !fi.IsDir() {
@@ -72,26 +71,33 @@ func TestFolderCreate(t *testing.T) {
 	}
 }
 
-func TestFolderCreateKeepsExistingReadme(t *testing.T) {
-	f := Folder(t.TempDir())
-	os.WriteFile(f.Path("README.txt"), []byte("mine"), 0o666)
+func TestFolderUsable(t *testing.T) {
+	root := t.TempDir()
+	existing := Folder(filepath.Join(root, "existing"))
+	os.MkdirAll(existing.Path(), 0o777)
+	os.WriteFile(existing.Path("README.txt"), []byte("mine"), 0o666)
+	if err := existing.Usable(); err == nil {
+		t.Fatal("folder without a marker is usable")
+	}
+	if err := existing.Create("sha1"); err == nil {
+		t.Fatal("Create initialized a folder without a marker")
+	}
+	if b, _ := os.ReadFile(existing.Path("README.txt")); string(b) != "mine" {
+		t.Fatalf("README.txt rewritten: %q", b)
+	}
+
+	f := Folder(filepath.Join(root, "new"))
+	if err := f.Usable(); err != nil {
+		t.Fatalf("missing folder: %v", err)
+	}
 	if err := f.Create("sha1"); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(f.Path("README.txt")); string(b) != "mine" {
-		t.Fatalf("README.txt rewritten: %q", b)
+	if b, _ := os.ReadFile(f.Path(MarkerPrefix + "v1-sha1")); len(b) != 0 {
+		t.Fatalf("marker = %q", b)
 	}
-}
-
-func TestIcloudPending(t *testing.T) {
-	f := Folder(t.TempDir())
-	os.MkdirAll(f.Path("objects", "pack"), 0o777)
-	if f.ICloudPending() {
-		t.Fatal("no placeholders yet")
-	}
-	os.WriteFile(f.Path("objects", "pack", ".pack-1.pack.icloud"), nil, 0o666)
-	if !f.ICloudPending() {
-		t.Fatal("placeholder not detected")
+	if err := f.Usable(); err != nil {
+		t.Fatalf("initialized folder: %v", err)
 	}
 }
 

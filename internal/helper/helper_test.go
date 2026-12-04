@@ -136,7 +136,7 @@ func TestPushThenListFromAnotherCheckout(t *testing.T) {
 			if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(id) || gitIn(t, a.dir, "config", "remote.origin.prune") != "true" {
 				t.Fatalf("checkout ID %q or prune not set", id)
 			}
-			for _, p := range []string{"README.txt", "format-v1-" + format, id + ".git/refs/syncfolder/log", id + ".git/refs/heads/main", id + ".git/refs/heads/feature"} {
+			for _, p := range []string{"README.txt", folder.MarkerPrefix + "v1-" + format, id + ".git/refs/syncfolder/log", id + ".git/refs/heads/main", id + ".git/refs/heads/feature"} {
 				if _, err := os.Stat(f.Path(p)); err != nil {
 					t.Fatal(err)
 				}

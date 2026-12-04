@@ -60,6 +60,9 @@ func newHelper(remote, url string) (*helper, error) {
 		return nil, err
 	}
 	h := &helper{f: folder.Folder(path), remote: remote}
+	if err := h.f.Usable(); err != nil {
+		return nil, err
+	}
 	if os.Getenv("GIT_DIR") == "" {
 		return h, nil
 	}
@@ -172,11 +175,13 @@ func (h *helper) option(arg string) string {
 
 // uploadPack refreshes the cache and serves it with git upload-pack.
 func (h *helper) uploadPack(out *bufio.Writer) error {
-	if _, err := os.Stat(string(h.f)); err != nil {
-		return err
-	}
 	if err := h.refresh(); err != nil {
 		return err
+	}
+	if format, err := h.f.Format(); err != nil {
+		return err
+	} else if format == "" {
+		return fmt.Errorf("%s does not exist; push to it first", h.f)
 	}
 	h.c.lock.Close()
 	fmt.Fprintln(out)

@@ -57,29 +57,56 @@ func (f Folder) IDs() ([]string, error) {
 	return names, err
 }
 
-// Format returns the object format named by the folder's format-v1-<format>
-// marker, or "" for a new folder.
+// MarkerPrefix starts the name of the folder's format marker.
+const MarkerPrefix = "git-remote-syncfolder-marker-"
+
+// Format returns the object format named by the folder's
+// git-remote-syncfolder-marker-v1-<format> marker, or "" for a missing marker.
 func (f Folder) Format() (string, error) {
-	markers, err := f.entries(func(de fs.DirEntry) bool { return strings.HasPrefix(de.Name(), "format-") })
+	markers, err := f.entries(func(de fs.DirEntry) bool { return strings.HasPrefix(de.Name(), MarkerPrefix) })
 	if err != nil || len(markers) == 0 {
 		return "", err
 	}
-	format, _ := strings.CutPrefix(markers[0], "format-v1-")
-	if len(markers) > 1 || format != "sha1" && format != "sha256" {
-		return "", fmt.Errorf("%s has format markers %s; this version of git-remote-syncfolder only reads one of format-v1-sha1 or format-v1-sha256", f, strings.Join(markers, ", "))
+	if len(markers) > 1 {
+		return "", fmt.Errorf("%s has several markers (%s): two machines initialized it with different object formats; delete the folder and push again", f, strings.Join(markers, ", "))
+	}
+	format, _ := strings.CutPrefix(markers[0], MarkerPrefix+"v1-")
+	if format != "sha1" && format != "sha256" {
+		return "", fmt.Errorf("%s has marker %s; this version of git-remote-syncfolder only reads %sv1-sha1 or %sv1-sha256", f, markers[0], MarkerPrefix, MarkerPrefix)
 	}
 	return format, nil
 }
 
+// Usable returns an error unless f is a syncfolder folder or does not exist yet.
+func (f Folder) Usable() error {
+	switch _, err := os.Stat(string(f)); {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	}
+	format, err := f.Format()
+	if err != nil {
+		return err
+	}
+	if format != "" {
+		return nil
+	}
+	return fmt.Errorf("%s exists but is not a git-remote-syncfolder folder; choose a new path", f)
+}
+
 // Create sets up a new folder for the object format; it never rewrites existing files.
 func (f Folder) Create(format string) error {
+	if err := f.Usable(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(f.Path("objects", "pack"), 0o777); err != nil {
 		return err
 	}
 	if err := createFile(f.Path("README.txt"), readme); err != nil {
 		return err
 	}
-	return createFile(f.Path("format-v1-"+format), "")
+	return createFile(f.Path(MarkerPrefix+"v1-"+format), "")
 }
 
 // createFile writes a file unless it exists.
@@ -119,19 +146,6 @@ func (f Folder) InitCheckout(id, format string) error {
 		return err
 	}
 	return os.WriteFile(alternates, []byte("../../objects\n"), 0o666)
-}
-
-// ICloudPending reports whether the folder holds iCloud placeholders (.<name>.icloud) of files not yet downloaded.
-func (f Folder) ICloudPending() bool {
-	found := false
-	filepath.WalkDir(string(f), func(_ string, d fs.DirEntry, err error) error {
-		if err == nil && strings.HasPrefix(d.Name(), ".") && strings.HasSuffix(d.Name(), ".icloud") {
-			found = true
-			return fs.SkipAll
-		}
-		return nil
-	})
-	return found
 }
 
 // RemoveLocks deletes stale *.lock files left by a crash in a repo.

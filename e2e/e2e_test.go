@@ -30,7 +30,7 @@ const (
 )
 
 // markerName is the empty marker file that records the folder's format.
-func markerName(f objFormat) string { return "format-v1-" + string(f) }
+func markerName(f objFormat) string { return "git-remote-syncfolder-marker-v1-" + string(f) }
 
 // readmeText is the exact README.txt content the helper writes once.
 const readmeText = "This folder is a Git remote managed by git-remote-syncfolder.\n" +
@@ -212,6 +212,8 @@ func (w *world) cfg(m *machine, key string) string {
 }
 
 // lsRemote lists remote refs; dir "" runs outside any checkout.
+func (w *world) run2(dir string, args ...string) string { return w.git(dir, args...) }
+
 func (w *world) lsRemote(dir, remote string) map[string]string {
 	w.t.Helper()
 	out := w.git(dir, "ls-remote", remote)
@@ -910,22 +912,61 @@ func TestPushDryRun(t *testing.T) {
 	}
 }
 
-func TestEmptyFolderCloneAndFirstPushHead(t *testing.T) {
+// TestOnlyPushCreatesFolder: fetch never writes to the folder, an existing
+// folder must carry the marker, and only a push creates a missing folder.
+func TestOnlyPushCreatesFolder(t *testing.T) {
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	b.init(w, sha1)
 
+	// An existing folder without a marker is refused and left untouched.
 	if err := os.MkdirAll(b.folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	b.clone(w)
-	if out, err := w.run(b.work, "git", "rev-parse", "HEAD"); err == nil {
-		t.Fatalf("empty clone should have unborn HEAD, got %s", out)
+	if out, err := w.run(b.work, "git", "fetch", "origin"); err == nil ||
+		!strings.Contains(out, "is not a git-remote-syncfolder folder") {
+		t.Fatalf("fetch of an unmarked folder: %v, %s", err, out)
+	}
+	if entries, _ := os.ReadDir(b.folder); len(entries) != 0 {
+		t.Fatalf("fetch wrote to the folder: %v", entries)
 	}
 
-	a.init(w, sha1)
-	x := w.pushCommit(a, "x")
+	// Fetch, clone and ls-remote do not create a missing folder.
+	missing := filepath.Join(w.root, "b", "missing")
+	url := "syncfolder::" + missing
+	w.git(b.work, "remote", "set-url", "origin", url)
+	for _, args := range [][]string{{"fetch", "origin"}, {"ls-remote", url}} {
+		if out, err := w.run(b.work, "git", args...); err == nil || !strings.Contains(out, "push to it first") {
+			t.Fatalf("%v on a missing folder: %v, %s", args, err, out)
+		}
+	}
+	if out, err := w.run(w.root, "git", "clone", url, filepath.Join(w.root, "b", "clone")); err == nil ||
+		!strings.Contains(out, "push to it first") {
+		t.Fatalf("clone of a missing folder: %v, %s", err, out)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("reading created %s", missing)
+	}
+
+	// A dry-run first push creates nothing either.
+	dry := filepath.Join(w.root, "a", "dry")
+	w.commit(a, "x")
+	w.git(a.work, "remote", "set-url", "origin", "syncfolder::"+dry)
+	w.git(a.work, "push", "--dry-run", "origin", "main")
+	if _, err := os.Stat(dry); !os.IsNotExist(err) {
+		t.Fatal("dry-run created the folder")
+	}
+
+	// A push creates the folder, including missing parents, and sets HEAD.
+	dir := filepath.Join(w.root, "a", "missing", "parents")
+	w.git(a.work, "remote", "set-url", "origin", "syncfolder::"+dir)
+	x := w.pushCommit(a, "y")
+	if _, err := os.Stat(filepath.Join(dir, markerName(sha1))); err != nil {
+		t.Fatalf("push did not create the folder: %v", err)
+	}
 	id := w.cfg(a, "remote.origin.syncfolderid")
-	head, err := os.ReadFile(filepath.Join(a.folder, id+".git", "HEAD"))
+	head, err := os.ReadFile(filepath.Join(dir, id+".git", "HEAD"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -933,8 +974,9 @@ func TestEmptyFolderCloneAndFirstPushHead(t *testing.T) {
 		t.Fatalf("HEAD = %q, want ref: refs/heads/main", head)
 	}
 
+	// Another machine clones once the folder has synced.
 	c := w.machine("c")
-	w.sync(a.folder, c.folder)
+	w.sync(dir, c.folder)
 	c.clone(w)
 	if got := w.revParse(c.work, "HEAD"); got != x {
 		t.Fatalf("HEAD = %s, want %s", got, x)
@@ -942,6 +984,30 @@ func TestEmptyFolderCloneAndFirstPushHead(t *testing.T) {
 	if got := strings.TrimSpace(w.git(c.work, "symbolic-ref", "HEAD")); got != "refs/heads/main" {
 		t.Fatalf("HEAD symref = %q, want refs/heads/main", got)
 	}
+
+	// A push creates a missing folder again, even one deleted after earlier
+	// pushes; the other machines then show their old branches as conflicts.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := w.run(a.work, "git", "fetch", "origin"); err == nil ||
+		!strings.Contains(out, "push to it first") {
+		t.Fatalf("fetch of a missing folder: %v, %s", err, out)
+	}
+	z := w.pushCommit(a, "z")
+	if _, err := os.Stat(filepath.Join(dir, markerName(sha1))); err != nil {
+		t.Fatalf("push did not recreate the folder: %v", err)
+	}
+	d := w.machine("d")
+	w.sync(dir, d.folder)
+	d.clone(w)
+	if got := w.revParse(d.work, "HEAD"); got != z {
+		t.Fatalf("clone of the recreated folder: HEAD = %s, want %s", got, z)
+	}
+	if out, err := w.run(d.work, "git", "cat-file", "-e", x+"^{commit}"); err != nil {
+		t.Fatalf("earlier history missing from the recreated folder: %s", out)
+	}
+
 }
 
 func TestFormatMismatch(t *testing.T) {
@@ -959,6 +1025,142 @@ func TestFormatMismatch(t *testing.T) {
 	if out, err := w.run(b.work, "git", "fetch", "origin"); err == nil {
 		t.Fatalf("fetch with mismatched format succeeded: %s", out)
 	}
+
+	// A folder replaced by one of another format is refused, not served from
+	// the stale cache.
+	if err := os.RemoveAll(a.folder); err != nil {
+		t.Fatal(err)
+	}
+	c := w.machine("c")
+	c.init(w, sha256)
+	w.git(c.work, "remote", "set-url", "origin", "syncfolder::"+a.folder)
+	w.pushCommit(c, "z")
+	if out, err := w.run(a.work, "git", "fetch", "origin"); err == nil {
+		t.Fatalf("fetch of a replaced folder succeeded: %s", out)
+	}
+	if out, err := w.run(a.work, "git", "push", "origin", "main"); err == nil ||
+		!strings.Contains(out, "the folder holds sha256 objects, this repository sha1") {
+		t.Fatalf("push of a replaced folder: %v, %s", err, out)
+	}
+}
+
+// TestCacheFormatFollowsFolder: a cache created for a folder of another format
+// is rebuilt when that folder goes away, so the checkout can push again.
+// TestRecreatedFolderWithStalePeer: a cached log of the old folder is not used
+// once the folder has a new log for that checkout, even before its pack arrives.
+func TestRecreatedFolderWithStalePeer(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.git(a.work, "checkout", "-b", "lost")
+	lost := w.commit(a, "lost")
+	w.git(a.work, "push", "origin", "lost")
+	w.git(a.work, "checkout", "main")
+
+	b := w.machine("b")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	w.git(b.work, "checkout", "-b", "feat", "origin/lost")
+	w.commit(b, "feat1")
+	w.git(b.work, "push", "origin", "feat")
+
+	// The folder vanishes; A recreates it without the lost branch.
+	for _, f := range []string{a.folder, b.folder} {
+		if err := os.RemoveAll(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.pushCommit(a, "y")
+
+	// A's new log arrives at B, but its pack does not.
+	syncTree(t, a.folder, b.folder, func(rel string) bool {
+		return !strings.HasPrefix(rel, "objects/pack/")
+	}, nil)
+
+	w.commit(b, "feat2")
+	w.git(b.work, "push", "origin", "feat")
+
+	w.sync(a.folder, b.folder)
+	c := w.machine("c")
+	w.sync(b.folder, c.folder)
+	c.clone(w)
+	if out, err := w.run(c.work, "git", "cat-file", "-e", lost+"^{commit}"); err != nil {
+		t.Fatalf("lost commit missing from the recreated folder: %s", out)
+	}
+}
+
+// TestFolderRecreatedByPeer: a machine that still caches logs of the old
+// folder pushes into a recreated one without leaving it incomplete.
+func TestFolderRecreatedByPeer(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	main := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	w.git(b.work, "checkout", "-b", "feat")
+	onlyOld := w.commit(b, "feat1")
+	w.git(b.work, "push", "origin", "feat")
+
+	// The folder vanishes for both machines; only A recreates it.
+	for _, f := range []string{a.folder, b.folder} {
+		if err := os.RemoveAll(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	main2 := w.pushCommit(a, "y")
+	w.sync(a.folder, b.folder)
+
+	// B pushes its branch with the cache of the old folder.
+	w.commit(b, "z")
+	w.git(b.work, "push", "origin", "feat")
+	feat := w.revParse(b.work, "HEAD")
+
+	c := w.machine("c")
+	w.sync(b.folder, c.folder)
+	c.clone(w)
+	if got := w.revParse(c.work, "HEAD"); got != main2 {
+		t.Fatalf("HEAD = %s, want %s", got, main2)
+	}
+	if got := w.revParse(c.work, "origin/feat"); got != feat {
+		t.Fatalf("origin/feat = %q, want %s", got, feat)
+	}
+	for _, o := range []string{main, onlyOld} {
+		if out, err := w.run(c.work, "git", "cat-file", "-e", o+"^{commit}"); err != nil {
+			t.Fatalf("object %s missing from the recreated folder: %s", o, out)
+		}
+	}
+}
+
+func TestCacheFormatFollowsFolder(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	b.init(w, sha256)
+	w.pushCommit(b, "x")
+	a.init(w, sha1)
+	dir := b.folder
+	w.git(a.work, "remote", "set-url", "origin", "syncfolder::"+dir)
+
+	// A sha1 checkout cannot use a sha256 folder; Git rejects it.
+	if out, err := w.run(a.work, "git", "fetch", "origin"); err == nil {
+		t.Fatalf("fetch of a sha256 folder by a sha1 checkout succeeded: %s", out)
+	}
+
+	// The folder is gone: the push creates it in the checkout's format.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	y := w.pushCommit(a, "y")
+	if _, err := os.Stat(filepath.Join(dir, markerName(sha1))); err != nil {
+		t.Fatalf("push did not create a sha1 folder: %v", err)
+	}
+	c := w.machine("c")
+	w.sync(dir, c.folder)
+	c.clone(w)
+	if got := w.revParse(c.work, "HEAD"); got != y {
+		t.Fatalf("HEAD = %s, want %s", got, y)
+	}
 }
 
 func TestConflictingMarkers(t *testing.T) {
@@ -970,10 +1172,11 @@ func TestConflictingMarkers(t *testing.T) {
 	w.pushCommit(b, "y")
 	w.syncBoth(a.folder, b.folder)
 
-	// Both markers now present: ambiguous.
+	// Both markers now present: ambiguous, with advice in the error.
 	w.commit(a, "z")
-	if out, err := w.run(a.work, "git", "fetch", "origin"); err == nil {
-		t.Fatalf("fetch with two markers succeeded: %s", out)
+	if out, err := w.run(a.work, "git", "fetch", "origin"); err == nil ||
+		!strings.Contains(out, "several markers") || !strings.Contains(out, "delete the folder and push again") {
+		t.Fatalf("fetch with two markers: %v, %s", err, out)
 	}
 	if out, err := w.run(a.work, "git", "push", "origin", "main"); err == nil {
 		t.Fatalf("push with two markers succeeded: %s", out)
@@ -985,7 +1188,7 @@ func TestConflictingMarkers(t *testing.T) {
 	if err := os.MkdirAll(c.folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(c.folder, "format-v2"), nil, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(c.folder, "git-remote-syncfolder-marker-v2"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := w.run(c.work, "git", "fetch", "origin"); err == nil {

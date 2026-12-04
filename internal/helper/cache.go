@@ -32,31 +32,87 @@ type state struct {
 	split  bool
 }
 
-// openCache locks the cache at dir, creating it with the object format if needed.
+// openCache locks the cache at dir, creating or resetting it to format.
+// The cache always has the folder's format, so an existing one of another
+// format is worthless.
 func openCache(dir string, f folder.Folder, self, format string) (*cache, error) {
 	l, err := lock(dir)
 	if err != nil {
 		return nil, err
 	}
 	c := &cache{git.Bare(dir), dir, f, self, l}
-	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
+	own, err := c.Run("rev-parse", "--show-object-format")
+	if err == nil && (format == "" || own == format) {
 		return c, nil
 	}
-	args := []string{"init", "-q", "--bare", "--template="}
-	if format != "" {
-		args = append(args, "--object-format="+format)
-	}
-	if _, err := c.Run(args...); err != nil {
+	if err := c.reset(format); err != nil {
 		l.Close()
 		return nil, err
 	}
 	return c, nil
 }
 
+// reset empties the cache and re-inits it in the given object format.
+func (c *cache) reset(format string) error {
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(c.dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	args := []string{"init", "-q", "--bare", "--template="}
+	if format != "" {
+		args = append(args, "--object-format="+format)
+	}
+	_, err = c.Run(args...)
+	return err
+}
+
+// stale reports whether the folder lacks a log the cache holds, so the folder
+// was replaced and the cache's refs may name objects that are gone.
+func (c *cache) stale() bool {
+	out, _ := c.Run("for-each-ref", "--format=%(refname) %(objectname)", "refs/syncfolder/peers/", "refs/syncfolder/self")
+	for line := range strings.Lines(out) {
+		ref, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
+		id := strings.TrimPrefix(ref, "refs/syncfolder/peers/")
+		if ref == "refs/syncfolder/self" {
+			id = c.self
+		}
+		if id == c.self {
+			// A copy may have replaced the own log (see checkSelf); only a missing repo is stale.
+			if _, err := os.Stat(c.f.Path(id + ".git")); err != nil {
+				return true
+			}
+			continue
+		}
+		if _, err := c.f.Repo(id).Run("cat-file", "-e", tip+"^{commit}"); err != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // refresh takes each changed peer log whose objects are all present, then
-// computes and writes the combined view.
+// computes and writes the combined view. A folder without a marker is new or
+// was gone, so its cache is forgotten: the next push starts from scratch.
 func (c *cache) refresh() (*state, error) {
 	format, err := c.f.Format()
+	if err != nil {
+		return nil, err
+	}
+	if format == "" || c.stale() {
+		own, err := c.Run("rev-parse", "--show-object-format")
+		if err != nil {
+			return nil, err
+		}
+		if err := c.reset(own); err != nil {
+			return nil, err
+		}
+	}
+	ids, err := c.f.IDs()
 	if err != nil {
 		return nil, err
 	}
@@ -72,34 +128,24 @@ func (c *cache) refresh() (*state, error) {
 			return nil, err
 		}
 	}
-	st, incomplete := &state{}, format == ""
-	if format != "" {
-		alternates := filepath.Join(c.dir, "objects", "info", "alternates")
-		if err := os.WriteFile(alternates, []byte(c.f.Path("objects")+"\n"), 0o666); err != nil {
-			return nil, err
-		}
-		ids, err := c.f.IDs()
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range ids {
-			tip, err := c.f.Repo(id).Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/log")
-			if id == c.self {
-				st.ownTip = tip
-			}
-			if err == nil && tip != "" && tip != tips[id] {
-				if tip, err = c.accept(id, logs); err == nil {
-					tips[id] = tip
-				}
-			}
-			if err != nil {
-				warn("keeping the earlier state of checkout %s: %v", id, err)
-				incomplete = true
-			}
-		}
+	st := &state{}
+	alternates := filepath.Join(c.dir, "objects", "info", "alternates")
+	if err := os.WriteFile(alternates, []byte(c.f.Path("objects")+"\n"), 0o666); err != nil {
+		return nil, err
 	}
-	if incomplete && c.f.ICloudPending() {
-		warn("iCloud has not downloaded all files of %s yet; download the folder and retry", c.f)
+	for _, id := range ids {
+		tip, err := c.f.Repo(id).Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/log")
+		if id == c.self {
+			st.ownTip = tip
+		}
+		if err == nil && tip != "" && tip != tips[id] {
+			if tip, err = c.accept(id, logs); err == nil {
+				tips[id] = tip
+			}
+		}
+		if err != nil {
+			warn("keeping the earlier state of checkout %s: %v", id, err)
+		}
 	}
 	if st.split, err = c.checkSelf(tips[c.self]); err != nil {
 		return nil, err
