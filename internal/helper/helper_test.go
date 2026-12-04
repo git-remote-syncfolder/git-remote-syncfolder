@@ -17,6 +17,24 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
+func testRef(t *testing.T, ref string) eventlog.RefName {
+	t.Helper()
+	r, err := eventlog.ParseRef(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func testValue(t *testing.T, v string) eventlog.Value {
+	t.Helper()
+	value, err := eventlog.ParseValue(v, "sha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
 // isolate gives the test its own Git config, where bare repos need an explicit --git-dir.
 func isolate(t *testing.T) string {
 	root := t.TempDir()
@@ -252,6 +270,9 @@ func TestPushRefusals(t *testing.T) {
 	if err := a.push(pushSpec{"refs/heads/main", "refs/syncfolder/log"}); err == nil {
 		t.Fatal("push to refs/syncfolder succeeded")
 	}
+	if err := a.push(pushSpec{"refs/heads/main", "refs/syncfolder"}); err == nil {
+		t.Fatal("push to refs/syncfolder without slash succeeded")
+	}
 	c := newCheckout(t, filepath.Join(root, "c"), f, "--object-format=sha256")
 	c.commit("y")
 	if err := c.push(branch("main")); err == nil || !strings.Contains(err.Error(), "sha1") {
@@ -352,6 +373,45 @@ func TestRejectedRefRejectsWholePush(t *testing.T) {
 	expectRefs(t, a.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x})
 }
 
+func TestPushSkipsUnwritablePlainRef(t *testing.T) {
+	root := isolate(t)
+	f := folder.Folder(filepath.Join(root, "folder"))
+	a := newCheckout(t, filepath.Join(root, "a"), string(f))
+	a.commit("x")
+	a.mustPush(branch("main"))
+
+	own := f.Path(a.id() + ".git")
+	blocked := filepath.Join(own, "refs", "heads", "blocked")
+	if err := os.MkdirAll(blocked, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, ".keep"), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	y := a.commit("y")
+	gitIn(t, a.dir, "branch", "blocked", y)
+	gitIn(t, a.dir, "branch", "ok", y)
+
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+	if err := a.push(branch("blocked"), branch("ok")); err != nil {
+		t.Fatalf("push with one unwritable plain ref: %v", err)
+	}
+	if !strings.Contains(buf.String(), "refs/heads/blocked") {
+		t.Fatalf("missing warning: %q", buf.String())
+	}
+	log := gitIn(t, root, "--git-dir="+own, "log", "--format=%B", "-1", "refs/syncfolder/log")
+	if !strings.Contains(log, "refs/heads/blocked") || !strings.Contains(log, "refs/heads/ok") {
+		t.Fatalf("event not recorded: %q", log)
+	}
+	refs := gitIn(t, root, "--git-dir="+own, "for-each-ref", "--format=%(refname)")
+	if !strings.Contains(refs, "refs/heads/ok") {
+		t.Fatalf("writable plain ref missing: %q", refs)
+	}
+}
+
 func TestStaleLocksDoNotBlockPush(t *testing.T) {
 	root := isolate(t)
 	f := folder.Folder(filepath.Join(root, "folder"))
@@ -388,7 +448,17 @@ func snapshot(t *testing.T, dir string) map[string]string {
 // noAncestry is an ancestry where nothing contains anything, so every entry is live.
 type noAncestry struct{}
 
-func (noAncestry) IsAncestor(a, b string) bool { return false }
+func (noAncestry) IsAncestor(a, b eventlog.OID) bool { return false }
+
+func (noAncestry) Independent(values []eventlog.OID) []eventlog.OID {
+	var res []eventlog.OID
+	for _, v := range values {
+		if !slices.Contains(res, v) {
+			res = append(res, v)
+		}
+	}
+	return res
+}
 
 func TestEventNameRoundTrip(t *testing.T) {
 	root := isolate(t)
@@ -420,7 +490,7 @@ func TestEventNameRoundTrip(t *testing.T) {
 		t.Fatalf("events = %+v, want one with Name %q", h.st.events, want)
 	}
 	for _, ch := range h.st.events[0].Changes {
-		if ch.Ref == "refs/heads/main" && ch.Value == x {
+		if ch.Ref == testRef(t, "refs/heads/main") && ch.Value.String() == x {
 			return
 		}
 	}
@@ -448,7 +518,7 @@ func TestLogTreatsLegacyNameAsNone(t *testing.T) {
 	legacy := g.With("GIT_AUTHOR_NAME=git-remote-syncfolder", "GIT_AUTHOR_EMAIL=legacy",
 		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=git-remote-syncfolder",
 		"GIT_COMMITTER_EMAIL=legacy", "GIT_COMMITTER_DATE=1760000000 +0000")
-	commit, err := legacy.Pipe("refs/heads/main deadbeef replaces\n", "commit-tree", tree)
+	commit, err := legacy.Pipe("refs/heads/main "+strings.Repeat("a", 40)+" replaces\n", "commit-tree", tree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,8 +531,350 @@ func TestLogTreatsLegacyNameAsNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(evs) != 1 || evs[0].Name != "" || evs[0].Checkout != "checkout" || evs[0].Changes[0].Value != "deadbeef" {
+	if len(evs) != 1 || evs[0].Name != "" || evs[0].Checkout != "checkout" || evs[0].Changes[0].Value.String() != strings.Repeat("a", 40) {
 		t.Fatalf("events = %+v", evs)
+	}
+}
+
+func TestOpenCacheRecoversBrokenRefs(t *testing.T) {
+	root := isolate(t)
+	dir := filepath.Join(root, "cache")
+	gitIn(t, root, "init", "-q", "--bare", dir)
+	if err := os.WriteFile(filepath.Join(dir, "packed-refs"), []byte("deadbeef\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	c, err := openCache(dir, folder.Folder(filepath.Join(root, "missing")), "", "sha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.lock.Close()
+	if _, err := c.Run("for-each-ref"); err != nil {
+		t.Fatalf("broken cache not reset: %v", err)
+	}
+}
+
+func TestCacheWriteSkipsUnwritableRef(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	b := newCheckout(t, filepath.Join(root, "b"), f)
+	b.list()
+
+	blocked := filepath.Join(b.dir, ".git", "syncfolder", b.id(), "refs", "heads", "blocked")
+	if err := os.MkdirAll(blocked, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, ".keep"), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, a.dir, "branch", "blocked", x)
+	gitIn(t, a.dir, "branch", "ok", x)
+	a.mustPush(branch("blocked"), branch("ok"))
+
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+	for range 2 {
+		h := b.session()
+		got := list(t, h)
+		h.close()
+		if _, ok := got["refs/heads/blocked"]; ok {
+			t.Fatalf("unwritable ref advertised: %v", got)
+		}
+		if got["refs/heads/ok"] != x {
+			t.Fatalf("ok ref = %q, want %s", got["refs/heads/ok"], x)
+		}
+	}
+	if !strings.Contains(buf.String(), "refs/heads/blocked") {
+		t.Fatalf("missing warning: %q", buf.String())
+	}
+}
+
+func TestOpenCacheResetsRejectedRef(t *testing.T) {
+	root := isolate(t)
+	dir := filepath.Join(root, "cache")
+	gitIn(t, root, "init", "-q", "--bare", dir)
+	g := git.Bare(dir)
+	tree, err := g.Run("mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := g.Pipe("x\n", "commit-tree", tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "refs", "heads", "evil\u202e")
+	if err := os.MkdirAll(filepath.Dir(bad), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte(commit+"\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	c, err := openCache(dir, folder.Folder(filepath.Join(root, "missing")), "", "sha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.lock.Close()
+	if out, err := c.Run("for-each-ref", "--format=%(refname)"); err != nil || strings.Contains(out, "evil") {
+		t.Fatalf("rejected ref survived reset: %q, %v", out, err)
+	}
+}
+
+func TestInvalidCheckoutIDIsReplaced(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	a.commit("x")
+	a.mustPush(branch("main"))
+	gitIn(t, a.dir, "config", "remote.origin.syncfolderid", "../../evil")
+	h := a.session()
+	defer h.close()
+	if !folder.ValidID(h.self) {
+		t.Fatalf("helper uses invalid checkout ID %q", h.self)
+	}
+	if id := a.id(); !folder.ValidID(id) {
+		t.Fatalf("stored checkout ID = %q", id)
+	}
+}
+
+func TestRefsHideReservedNamespace(t *testing.T) {
+	root := isolate(t)
+	for i, reserved := range []string{"refs/syncfolder", "refs/SyncFolder"} {
+		repo := filepath.Join(root, fmt.Sprintf("repo%d", i))
+		gitIn(t, root, "init", "-q", "--bare", repo)
+		g := git.Bare(repo)
+		tree, err := g.Run("mktree")
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit, err := g.Pipe("x\n", "commit-tree", tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ref := range []string{"refs/heads/main", reserved} {
+			if _, err := g.Run("update-ref", ref, commit); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := refs(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for ref := range got {
+			if ref.String() == reserved {
+				t.Fatalf("refs() exposed %s: %v", reserved, got)
+			}
+		}
+		if got[testRef(t, "refs/heads/main")].String() != commit {
+			t.Fatalf("refs = %v", got)
+		}
+	}
+}
+
+func TestLogRejectsInvalidEvents(t *testing.T) {
+	root := isolate(t)
+	repo := filepath.Join(root, "repo")
+	gitIn(t, root, "init", "-q", "--bare", repo)
+	g := git.Bare(repo)
+	tree, err := g.Run("mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g = g.With("GIT_AUTHOR_NAME=git-remote-syncfolder", "GIT_AUTHOR_EMAIL=x",
+		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=git-remote-syncfolder",
+		"GIT_COMMITTER_EMAIL=x", "GIT_COMMITTER_DATE=1760000000 +0000")
+	oid := strings.Repeat("a", 40)
+	for _, msg := range []string{
+		"packed-refs " + oid + " replaces\n",
+		"refs/syncfolder " + oid + " replaces\n",
+		"refs/syncfolder/log " + oid + " replaces\n",
+		"refs/heads/main -- replaces\n",
+		"refs/heads/main -h replaces\n",
+		"refs/heads/main deadbeef replaces\n",
+		"refs/heads/main refs/tags/v replaces\n",
+		"refs/heads/main " + strings.ToUpper(oid) + " replaces\n",
+	} {
+		commit, err := g.Pipe(msg, "commit-tree", tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.Run("update-ref", "refs/syncfolder/log", commit); err != nil {
+			t.Fatal(err)
+		}
+		c := &cache{Repo: git.Bare(repo)}
+		if _, err := c.log("checkout", "refs/syncfolder/log"); err == nil {
+			t.Errorf("event %q accepted", strings.TrimSpace(msg))
+		}
+	}
+}
+
+func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	b := newCheckout(t, filepath.Join(root, "b"), f)
+	b.list()
+
+	id := a.id()
+	repo := folder.Folder(f).Path(id + ".git")
+	head := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "rev-parse", "refs/syncfolder/log"))
+	tree := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "rev-parse", head+"^{tree}"))
+	bad := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "commit-tree", tree, "-m", "packed-refs "+x+" replaces"))
+	gitIn(t, root, "--git-dir="+repo, "update-ref", "refs/syncfolder/log", bad)
+	cache := git.Bare(filepath.Join(b.dir, ".git", "syncfolder", b.id()))
+	if _, err := cache.Run("fetch", "-q", repo, "+refs/syncfolder/log:refs/syncfolder/peers/"+id); err != nil {
+		t.Fatal(err)
+	}
+
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+	h := b.session()
+	defer h.close()
+	if err := h.refresh(); err != nil {
+		t.Fatalf("refresh with unreadable peer log: %v", err)
+	}
+	if !strings.Contains(buf.String(), "unreadable log") {
+		t.Fatalf("missing warning: %q", buf.String())
+	}
+}
+
+func TestCombineManyEventsIsFast(t *testing.T) {
+	root := isolate(t)
+	repo := filepath.Join(root, "repo")
+	gitIn(t, root, "init", "-q", "--bare", repo)
+	g := git.Bare(repo).With("GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
+		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=T",
+		"GIT_COMMITTER_EMAIL=t@e", "GIT_COMMITTER_DATE=1760000000 +0000")
+	tree, err := g.Run("mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []eventlog.Event
+	parent := ""
+	for i := range 200 {
+		args := []string{"commit-tree", tree}
+		if parent != "" {
+			args = append(args, "-p", parent)
+		}
+		if parent, err = g.Pipe(fmt.Sprintf("c%d\n", i), args...); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, eventlog.Event{ID: fmt.Sprintf("e%d", i), Checkout: "A", Date: int64(i),
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, parent)}}})
+	}
+	start := time.Now()
+	v := eventlog.Combine(events, git.NewAncestry(g))
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("combining 200 events took %v", d)
+	}
+	if got := v.Values()[testRef(t, "refs/heads/main")].String(); got != parent {
+		t.Fatalf("main = %s, want newest %s", got, parent)
+	}
+	if n := len(v.Refs[testRef(t, "refs/heads/main")].Live()); n != 1 {
+		t.Fatalf("%d live entries, want only the newest", n)
+	}
+}
+
+func TestCombineHeadSymrefsHaveNoAncestry(t *testing.T) {
+	root := isolate(t)
+	repo := filepath.Join(root, "repo")
+	gitIn(t, root, "init", "-q", "--bare", repo)
+	g := git.Bare(repo).With("GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
+		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=T",
+		"GIT_COMMITTER_EMAIL=t@e", "GIT_COMMITTER_DATE=1760000000 +0000")
+	tree, err := g.Run("mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, err := g.Pipe("1\n", "commit-tree", tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := g.Pipe("2\n", "commit-tree", tree, "-p", c1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []eventlog.Event{
+		{ID: "r1", Checkout: "A", Date: 1, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/a"), Value: testValue(t, c1)}}},
+		{ID: "r2", Checkout: "B", Date: 2, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/b"), Value: testValue(t, c2)}}},
+		{ID: "e1", Checkout: "A", Date: 1, Changes: []eventlog.Change{{Ref: testRef(t, "HEAD"), Value: testValue(t, "refs/heads/a")}}},
+		{ID: "e2", Checkout: "B", Date: 2, Changes: []eventlog.Change{{Ref: testRef(t, "HEAD"), Value: testValue(t, "refs/heads/b")}}},
+	}
+	// The branches are ancestor-related, but symbolic ref targets are not.
+	if _, err := g.Run("update-ref", "refs/heads/a", c1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Run("update-ref", "refs/heads/b", c2); err != nil {
+		t.Fatal(err)
+	}
+	v := eventlog.Combine(events, git.NewAncestry(g))
+	if n := len(v.Refs[eventlog.Head].Live()); n != 2 {
+		t.Fatalf("%d live HEAD entries, want both symbolic targets", n)
+	}
+}
+
+func TestSanitize(t *testing.T) {
+	in := "a\x1b[31mb\x07c\nd\re\tf ü\u202e\u2028\u2029"
+	got := Sanitize(in)
+	for _, bad := range []string{"\x1b", "\x07", "\n", "\r", "\t", "\u202e", "\u2028", "\u2029"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("Sanitize(%q) = %q still contains %q", in, got, bad)
+		}
+	}
+	if !strings.Contains(got, "ü") {
+		t.Errorf("Sanitize(%q) = %q dropped normal Unicode", in, got)
+	}
+}
+
+func TestPushResultSanitizes(t *testing.T) {
+	var b strings.Builder
+	writePushResult(&b, "refs/heads/x\x1b[2J", fmt.Errorf("bad \x1b[2J name"))
+	if strings.ContainsRune(b.String(), '\x1b') {
+		t.Fatalf("push result contains ESC: %q", b.String())
+	}
+}
+
+func TestWarnSanitizes(t *testing.T) {
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+	warn("checkout %s: %v", "x\x1b[2Jy", "boom\x07")
+	if strings.ContainsAny(buf.String(), "\x1b\x07") {
+		t.Fatalf("warn printed control characters: %q", buf.String())
+	}
+}
+
+func TestDivergedBlockSanitizesName(t *testing.T) {
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+
+	events := []eventlog.Event{
+		{ID: "e1", Checkout: "other", Name: "evil\x1b[2J\x07\u202e\nname", Date: 2000000000,
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "9999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}},
+		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
+	}
+	v := eventlog.Combine(events, noAncestry{})
+	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
+
+	out := buf.String()
+	for _, bad := range []string{"\x1b", "\x07", "\u202e"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("block contains %q:\n%q", bad, out)
+		}
+	}
+	if lines := strings.Count(out, "\n"); lines != 4 {
+		t.Fatalf("block has %d lines:\n%s", lines, out)
 	}
 }
 
@@ -474,12 +886,12 @@ func TestDivergedBlock(t *testing.T) {
 
 	events := []eventlog.Event{
 		{ID: "e1", Checkout: "other", Name: "other-host:/Users/m/proj", Date: 2000000000,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "9999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "9999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}},
 		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "myid"}).diverged(v, "refs/heads/main")
+	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
 	if len(lines) != 4 {
@@ -518,14 +930,14 @@ func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
 	// same value as the winner, so it has no conflict name and must be omitted.
 	events := []eventlog.Event{
 		{ID: "eA", Checkout: "A", Date: 1,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}},
 		{ID: "eB", Checkout: "B", Date: 3,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}},
 		{ID: "eC", Checkout: "C", Name: "chost:/c", Date: 2,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "C"}).diverged(v, "refs/heads/main")
+	(&cache{self: "C"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	out := buf.String()
 	if !strings.Contains(out, "main diverged") {
@@ -550,12 +962,12 @@ func TestDivergedAlignsNonASCII(t *testing.T) {
 
 	events := []eventlog.Event{
 		{ID: "e1", Checkout: "myid", Name: "host:/Müller", Date: 2000000000,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}},
 		{ID: "e2", Checkout: "other", Name: "host:/b", Date: 1000000000,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "myid"}).diverged(v, "refs/heads/main")
+	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
 	if len(lines) != 3 {
@@ -582,12 +994,12 @@ func TestDivergedQuiet(t *testing.T) {
 
 	events := []eventlog.Event{
 		{ID: "e1", Checkout: "other", Name: "other-host:/Users/m/proj", Date: 2000000000,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "9999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "9999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}},
 		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
-			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "myid", quiet: true}).diverged(v, "refs/heads/main")
+	(&cache{self: "myid", quiet: true}).diverged(v, testRef(t, "refs/heads/main"))
 	if buf.String() != "" {
 		t.Fatalf("quiet block printed: %q", buf.String())
 	}

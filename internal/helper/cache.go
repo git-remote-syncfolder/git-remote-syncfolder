@@ -20,11 +20,12 @@ import (
 // combined view; it is locked while open.
 type cache struct {
 	git.Repo
-	dir   string
-	f     folder.Folder
-	self  string
-	quiet bool
-	lock  *os.File
+	dir    string
+	f      folder.Folder
+	self   string
+	format string
+	quiet  bool
+	lock   *os.File
 }
 
 // state is a refreshed cache: all accepted events, their view, the folder tip
@@ -44,10 +45,12 @@ func openCache(dir string, f folder.Folder, self, format string) (*cache, error)
 	if err != nil {
 		return nil, err
 	}
-	c := &cache{Repo: git.Bare(dir), dir: dir, f: f, self: self, lock: l}
+	c := &cache{Repo: git.Bare(dir), dir: dir, f: f, self: self, format: format, lock: l}
 	own, err := c.Run("rev-parse", "--show-object-format")
 	if err == nil && (format == "" || own == format) {
-		return c, nil
+		if _, err := refs(c.Repo); err == nil {
+			return c, nil
+		}
 	}
 	if err := c.reset(format); err != nil {
 		l.Close()
@@ -58,6 +61,9 @@ func openCache(dir string, f folder.Folder, self, format string) (*cache, error)
 
 // reset empties the cache and re-inits it in the given object format.
 func (c *cache) reset(format string) error {
+	if format != "" {
+		c.format = format
+	}
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
 		return err
@@ -107,6 +113,9 @@ func (c *cache) refresh() (*state, error) {
 	if err != nil {
 		return nil, err
 	}
+	if format != "" {
+		c.format = format
+	}
 	if format == "" || c.stale() {
 		own, err := c.Run("rev-parse", "--show-object-format")
 		if err != nil {
@@ -129,7 +138,7 @@ func (c *cache) refresh() (*state, error) {
 		id, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
 		tips[id] = tip
 		if logs[id], err = c.log(id, tip); err != nil {
-			return nil, err
+			warn("ignoring checkout %s with an unreadable log: %v", id, err)
 		}
 	}
 	st := &state{}
@@ -200,9 +209,22 @@ func (c *cache) checkSelf(own string) (split bool, err error) {
 	switch {
 	case err != nil || self == own:
 		return false, err
-	case self == "" || git.NewAncestry(c.Repo).IsAncestor(self, own):
+	case self == "":
 		_, err = c.Run("update-ref", "refs/syncfolder/self", own)
 		return false, err
+	default:
+		selfOID, err := eventlog.ParseOID(self, c.format)
+		if err != nil {
+			return false, err
+		}
+		ownOID, err := eventlog.ParseOID(own, c.format)
+		if err != nil {
+			return false, err
+		}
+		if git.NewAncestry(c.Repo).IsAncestor(selfOID, ownOID) {
+			_, err = c.Run("update-ref", "refs/syncfolder/self", own)
+			return false, err
+		}
 	}
 	warn("the log of checkout %s does not descend from this checkout's last push, so the checkout was copied; the next push uses a new checkout ID", c.self)
 	return true, nil
@@ -226,7 +248,7 @@ func (c *cache) log(checkout string, args ...string) ([]eventlog.Event, error) {
 			name = ""
 		}
 		d, err := strconv.ParseInt(date, 10, 64)
-		cs, err2 := eventlog.Parse(msg)
+		cs, err2 := eventlog.Parse(msg, c.format)
 		if err := errors.Join(err, err2); err != nil {
 			return nil, fmt.Errorf("event %s: %w", id, err)
 		}
@@ -237,14 +259,32 @@ func (c *cache) log(checkout string, args ...string) ([]eventlog.Event, error) {
 
 // writeView sets the cache refs to the view and reports newly diverged refs.
 func (c *cache) writeView(v eventlog.View) error {
+	for _, r := range v.Renamed {
+		warn("%s clashes with %s; shown as %s", r.Name.String(), r.Kept.String(), r.Shown.String())
+	}
+	for _, c := range v.Dropped {
+		warn("dropping ref %q: it collides with %q", c.Dropped.String(), c.Kept.String())
+	}
+	if v.HeadTarget.String() != "" {
+		warn("HEAD points to %s, which is not shown; not advertising HEAD", v.HeadTarget.String())
+	}
 	created, err := syncRefs(c.Repo, v.Values())
-	var diverged []string
-	for _, ref := range created {
-		if e, ok := v.Names[ref]; ok && !slices.Contains(diverged, e.Ref) {
-			diverged = append(diverged, e.Ref)
+	if err != nil {
+		created, err = syncRefsEach(c.Repo, v.Values())
+		if err != nil {
+			return err
 		}
 	}
-	for _, ref := range slices.Sorted(slices.Values(diverged)) {
+	var diverged []eventlog.RefName
+	for _, ref := range created {
+		if e, ok := v.Names[ref]; ok {
+			if _, shown := v.Refs[e.Ref]; shown && !slices.Contains(diverged, e.Ref) {
+				diverged = append(diverged, e.Ref)
+			}
+		}
+	}
+	slices.SortFunc(diverged, func(x, y eventlog.RefName) int { return strings.Compare(x.String(), y.String()) })
+	for _, ref := range diverged {
 		c.diverged(v, ref)
 	}
 	return err
@@ -254,22 +294,29 @@ func (c *cache) writeView(v eventlog.View) error {
 // winner and each entry that actually has a conflict name. Only sessions with a
 // persistent cache report it, so anonymous ones (no checkout) stay silent; quiet
 // sessions skip it too.
-func (c *cache) diverged(v eventlog.View, ref string) {
+func (c *cache) diverged(v eventlog.View, ref eventlog.RefName) {
 	if c.quiet || c.self == "" {
 		return
 	}
 	type line struct{ shown, id, date, name string }
+	short := Sanitize(shortRef(ref.String()))
 	live := v.Refs[ref].Live()
 	var lines []line
-	var losers []string
+	var yourPush string
 	for i, e := range live {
-		shown := shortRef(ref)
+		shown := short
 		if i > 0 {
-			if _, ok := v.Names[ref+"-"+e.Checkout]; !ok {
+			name, err := e.Ref.Conflict(e.Checkout)
+			if err != nil {
+				continue
+			}
+			if _, ok := v.Names[name]; !ok {
 				continue // same value as the winner, no conflict name
 			}
-			shown = shortRef(ref) + "-" + e.Checkout
-			losers = append(losers, shown)
+			shown = Sanitize(shortRef(e.Ref.String()) + "-" + e.Checkout)
+			if e.Checkout == c.self {
+				yourPush = shown
+			}
 		}
 		name := e.Name
 		if name == "" {
@@ -278,17 +325,17 @@ func (c *cache) diverged(v eventlog.View, ref string) {
 		if e.Checkout == c.self {
 			name += " (this checkout)"
 		}
-		lines = append(lines, line{shown, abbrev(e.Value), time.Unix(e.Date, 0).Format("2006-01-02 15:04"), name})
+		lines = append(lines, line{shown, abbrev(e.Value.String()), time.Unix(e.Date, 0).Format("2006-01-02 15:04"), Sanitize(name)})
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "git-remote-syncfolder: %s diverged; the newest push wins\n", shortRef(ref))
+	fmt.Fprintf(&b, "git-remote-syncfolder: %s diverged; the newest push wins\n", short)
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	for _, l := range lines {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", l.shown, l.id, l.date, l.name)
 	}
 	tw.Flush()
-	if slices.Contains(losers, shortRef(ref)+"-"+c.self) {
-		fmt.Fprintf(&b, "your push of %s is now %s\n", shortRef(ref), shortRef(ref)+"-"+c.self)
+	if yourPush != "" {
+		fmt.Fprintf(&b, "your push of %s is now %s\n", short, yourPush)
 	}
 	fmt.Fprint(stderr, b.String())
 }
@@ -312,65 +359,125 @@ func revs(prefix string, evs []eventlog.Event) string {
 	var b strings.Builder
 	for _, ev := range evs {
 		for _, ch := range ev.Changes {
-			if eventlog.IsObject(ch.Value) {
-				b.WriteString(prefix + ch.Value + "\n")
+			if oid, ok := ch.Value.OID(); ok {
+				b.WriteString(prefix + oid.String() + "\n")
 			}
 		}
 	}
 	return b.String()
 }
 
+// syncRefsEach applies want one ref at a time, skipping refs that cannot be
+// stored, so one bad name cannot block the rest.
+func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]eventlog.RefName, error) {
+	cur, err := refs(g)
+	if err != nil {
+		return nil, err
+	}
+	for ref := range cur {
+		if _, ok := want[ref]; !ok && !ref.IsHEAD() {
+			if _, err := g.Run("update-ref", "-d", ref.String()); err != nil {
+				warn("cannot delete ref %q: %v", ref.String(), err)
+			}
+		}
+	}
+	var created []eventlog.RefName
+	for ref, v := range want {
+		if cur[ref] == v {
+			continue
+		}
+		var err error
+		if v.IsObject() {
+			_, err = g.Run("update-ref", ref.String(), v.String())
+		} else if target, ok := v.Ref(); ok {
+			_, err = g.Run("symbolic-ref", ref.String(), target.String())
+		}
+		if err != nil {
+			warn("cannot store ref %q: %v", ref.String(), err)
+			continue
+		}
+		if _, ok := cur[ref]; !ok {
+			created = append(created, ref)
+		}
+	}
+	return created, nil
+}
+
 // refs returns the refs under refs/ outside refs/syncfolder/, and HEAD's target.
-func refs(g git.Repo) (map[string]string, error) {
+func refs(g git.Repo) (map[eventlog.RefName]eventlog.Value, error) {
 	out, err := g.Run("for-each-ref", "--format=%(refname) %(objectname)", "refs/")
 	if err != nil {
 		return nil, err
 	}
-	m := map[string]string{}
+	m := map[eventlog.RefName]eventlog.Value{}
 	for line := range strings.Lines(out) {
 		ref, oid, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if !strings.HasPrefix(ref, "refs/syncfolder/") {
-			m[ref] = oid
+		if eventlog.IsReservedRef(ref) {
+			continue
 		}
+		name, err := eventlog.ParseRef(ref)
+		if err != nil {
+			return nil, err
+		}
+		value, err := eventlog.ParseValue(oid, "")
+		if err != nil {
+			return nil, err
+		}
+		m[name] = value
 	}
 	if head, err := g.Run("symbolic-ref", "-q", "HEAD"); err == nil {
-		m["HEAD"] = head
+		value, err := eventlog.ParseValue(head, "")
+		if err != nil {
+			return nil, err
+		}
+		m[eventlog.Head] = value
 	}
 	return m, nil
 }
 
 // syncRefs makes a repo's refs equal want (HEAD is never deleted), running
 // extra update-ref commands in the same transaction; it returns the refs it created.
-func syncRefs(g git.Repo, want map[string]string, extra ...string) ([]string, error) {
+func syncRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, extra ...string) ([]eventlog.RefName, error) {
 	cur, err := refs(g)
 	if err != nil {
 		return nil, err
 	}
-	cmds, created, symrefs := extra, []string(nil), map[string]string{}
+	var deletes, updates []string
+	created, symrefs := []eventlog.RefName(nil), map[eventlog.RefName]eventlog.RefName{}
 	for ref, v := range want {
 		if _, ok := cur[ref]; !ok {
 			created = append(created, ref)
 		}
 		switch {
 		case cur[ref] == v:
-		case eventlog.IsObject(v):
-			cmds = append(cmds, "update "+ref+" "+v)
+		case v.IsObject():
+			updates = append(updates, "update "+ref.String()+" "+v.String())
 		default:
-			symrefs[ref] = v
+			if target, ok := v.Ref(); ok {
+				symrefs[ref] = target
+			}
 		}
 	}
 	for ref := range cur {
-		if _, ok := want[ref]; !ok && ref != "HEAD" {
-			cmds = append(cmds, "delete "+ref)
+		if _, ok := want[ref]; !ok && !ref.IsHEAD() {
+			deletes = append(deletes, "delete "+ref.String())
 		}
 	}
+	// A ref cannot be both deleted and recreated under the same prefix in one
+	// transaction, so delete first; everything else stays in one transaction.
+	if len(deletes) > 0 {
+		if _, err := g.Pipe(strings.Join(deletes, "\n")+"\n", "update-ref", "--stdin"); err != nil {
+			return nil, err
+		}
+	}
+	cmds := append(extra, updates...)
 	if len(cmds) > 0 {
 		if _, err := g.Pipe(strings.Join(cmds, "\n")+"\n", "update-ref", "--stdin"); err != nil {
 			return nil, err
 		}
 	}
 	for ref, target := range symrefs {
-		if _, err := g.Run("symbolic-ref", ref, target); err != nil {
+		if _, err := g.Run("symbolic-ref", ref.String(), target.String()); err != nil {
 			return nil, err
 		}
 	}

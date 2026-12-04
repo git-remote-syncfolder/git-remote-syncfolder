@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 )
 
 // Repo runs Git on one repo; dir, when set, is passed as --git-dir, and a nil
@@ -31,7 +33,9 @@ func Bare(dir string) Repo {
 		return slices.Contains(localEnvVars(), name)
 	})
 	return Repo{dir, append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit")}
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit",
+		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null")}
 }
 
 // localEnvVars lists the variables that tie Git to a repo, as Git itself reports them.
@@ -90,19 +94,81 @@ var version = sync.OnceValue(func() (v [2]int) {
 // Ancestry answers ancestry queries in a repo, memoized.
 type Ancestry struct {
 	r    Repo
-	memo map[[2]string]bool
+	memo map[[2]eventlog.OID]bool
 }
 
-func NewAncestry(r Repo) Ancestry { return Ancestry{r, map[[2]string]bool{}} }
+func NewAncestry(r Repo) Ancestry { return Ancestry{r, map[[2]eventlog.OID]bool{}} }
 
 // IsAncestor reports whether commit a is an ancestor of or equal to commit b, peeling tags.
-func (o Ancestry) IsAncestor(a, b string) bool {
-	k := [2]string{a, b}
+func (o Ancestry) IsAncestor(a, b eventlog.OID) bool {
+	k := [2]eventlog.OID{a, b}
 	r, ok := o.memo[k]
 	if !ok {
-		_, err := o.r.Run("merge-base", "--is-ancestor", a, b)
+		_, err := o.r.Run("merge-base", "--is-ancestor", a.String(), b.String())
 		r = err == nil
 		o.memo[k] = r
 	}
 	return r
+}
+
+// Independent returns the values not reachable from another value, peeling
+// tags; values that are not commits are independent, as IsAncestor reports.
+func (o Ancestry) Independent(values []eventlog.OID) []eventlog.OID {
+	unique := make([]eventlog.OID, 0, len(values))
+	seen := map[eventlog.OID]bool{}
+	for _, v := range values {
+		if !seen[v] {
+			seen[v] = true
+			unique = append(unique, v)
+		}
+	}
+	if len(unique) == 0 {
+		return nil
+	}
+	if len(unique) == 1 {
+		return unique
+	}
+	var in strings.Builder
+	for _, v := range unique {
+		in.WriteString(v.String() + "^{}\n")
+	}
+	out, err := o.r.Pipe(in.String(), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return unique
+	}
+	lines := strings.Split(out, "\n")
+	commits := map[eventlog.OID]string{}
+	seenCommit := map[string]bool{}
+	var commitIDs []string
+	for i, v := range unique {
+		if i >= len(lines) {
+			return unique
+		}
+		f := strings.Fields(lines[i])
+		if len(f) != 2 || f[1] != "commit" {
+			continue
+		}
+		commits[v] = f[0]
+		if !seenCommit[f[0]] {
+			seenCommit[f[0]] = true
+			commitIDs = append(commitIDs, f[0])
+		}
+	}
+	maximal := map[string]bool{}
+	if len(commitIDs) > 0 {
+		out, err := o.r.Run(append([]string{"merge-base", "--independent"}, commitIDs...)...)
+		if err != nil {
+			return unique
+		}
+		for _, id := range strings.Fields(out) {
+			maximal[id] = true
+		}
+	}
+	var res []eventlog.OID
+	for _, v := range unique {
+		if id, ok := commits[v]; !ok || maximal[id] {
+			res = append(res, v)
+		}
+	}
+	return res
 }

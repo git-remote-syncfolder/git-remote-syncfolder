@@ -1591,6 +1591,190 @@ func TestUnknownRootFilesIgnored(t *testing.T) {
 	}
 }
 
+// TestPeerHooksDoNotRun: a hook planted in a folder repo must never run on the
+// victim's push.
+func TestPeerHooksDoNotRun(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+
+	marker := filepath.Join(w.root, "peer-hook-ran")
+	id := w.cfg(a, "remote.origin.syncfolderid")
+	hook := filepath.Join(a.folder, id+".git", "hooks", "reference-transaction")
+	w.write(hook, "#!/bin/sh\ntouch "+marker+"\nexit 1\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	y := w.pushCommit(a, "y")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a hook in the folder ran")
+	}
+	if got := w.revParse(a.work, "origin/main"); got != y {
+		t.Fatalf("origin/main = %s, want %s", got, y)
+	}
+}
+
+// TestInvalidEventKeepsEarlierState: an event with a ref Git must not see is
+// rejected with a warning, and the checkout keeps its earlier state.
+func TestInvalidEventKeepsEarlierState(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	y := w.pushCommit(a, "y")
+	id := w.cfg(a, "remote.origin.syncfolderid")
+	repo := filepath.Join(a.folder, id+".git")
+	head := strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", "refs/syncfolder/log"))
+	tree := strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", head+"^{tree}"))
+	bad := strings.TrimSpace(w.git("", "--git-dir="+repo, "commit-tree", tree, "-p", head, "-m", "packed-refs "+y+" replaces"))
+	w.git("", "--git-dir="+repo, "update-ref", "refs/syncfolder/log", bad)
+
+	w.sync(a.folder, b.folder)
+	_, stderr, err := w.gitSplit(b.work, "fetch", "origin")
+	if err != nil {
+		t.Fatalf("fetch should exit 0: %v\n%s", err, stderr)
+	}
+	if stderr == "" {
+		t.Fatal("expected a warning about the invalid event")
+	}
+	if got := w.revParse(b.work, "origin/main"); got != x {
+		t.Fatalf("origin/main = %s, want earlier state %s", got, x)
+	}
+}
+
+// TestRefCollisionsDoNotBrickCache: clashing refs are renamed, and later
+// fetches keep working.
+func TestRefCollisionsDoNotBrickCache(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	for _, pair := range [][2]string{{"feature", "feature/x"}, {"Topic", "topic"}} {
+		for i, m := range []*machine{a, b} {
+			commit := x
+			if pair[0] == "Topic" {
+				commit = w.commit(m, "topic-"+m.name)
+			}
+			w.git(m.work, "branch", pair[i], commit)
+			w.git(m.work, "push", "origin", pair[i])
+		}
+	}
+	w.syncBoth(a.folder, b.folder)
+
+	for range 2 {
+		_, stderr, err := w.gitSplit(a.work, "fetch", "origin")
+		if err != nil {
+			t.Fatalf("fetch: %v\n%s", err, stderr)
+		}
+		for _, want := range []string{"shown as", "refs/heads/feature", "refs/heads/feature/x", "refs/heads/Topic", "refs/heads/topic"} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("warning missing %q:\n%s", want, stderr)
+			}
+		}
+	}
+	if got := w.revParse(a.work, "origin/main"); got != x {
+		t.Fatalf("origin/main = %s, want %s", got, x)
+	}
+
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	winner, renamedCase := "", ""
+	for ref := range refs {
+		switch ref {
+		case "refs/heads/Topic", "refs/heads/topic":
+			winner = ref
+		}
+		if strings.HasPrefix(strings.ToLower(ref), "refs/heads/topic-") {
+			renamedCase = ref
+		}
+	}
+	if winner == "" || renamedCase == "" {
+		t.Fatalf("case variant not renamed: %v", refs)
+	}
+	if !strings.Contains(winner, "opic") {
+		t.Fatalf("winner = %q", winner)
+	}
+	loser := "refs/heads/topic"
+	if winner == loser {
+		loser = "refs/heads/Topic"
+	}
+	w.git(a.work, "push", "--force", "origin", x+":"+loser)
+	w.git(a.work, "fetch", "origin")
+
+	refs = w.lsRemote("", "syncfolder::"+a.folder)
+	winner, renamedCase, rewritten := "", "", false
+	for ref, value := range refs {
+		name := strings.ToLower(ref)
+		switch {
+		case name == "refs/heads/topic":
+			winner = ref
+		case strings.HasPrefix(name, "refs/heads/topic-"):
+			renamedCase = ref
+		}
+		if (name == "refs/heads/topic" || strings.HasPrefix(name, "refs/heads/topic-")) && value == x {
+			rewritten = true
+		}
+	}
+	if !rewritten {
+		t.Fatalf("rewritten value hidden: %v", refs)
+	}
+	if winner == "" || renamedCase == "" {
+		t.Fatalf("renamed branch missing: %v", refs)
+	}
+	w.git(a.work, "push", "origin", ":"+renamedCase)
+	w.git(a.work, "fetch", "origin")
+	refs = w.lsRemote("", "syncfolder::"+a.folder)
+	if _, ok := refs[renamedCase]; ok {
+		t.Fatalf("renamed branch survived delete: %v", refs)
+	}
+	if _, ok := refs[winner]; !ok {
+		t.Fatalf("deleting the renamed branch removed the winner: %v", refs)
+	}
+}
+
+// TestConflictNameDFDoesNotBrickCache: a conflict name that would collide
+// D/F with a real ref is renamed, so repeated fetches keep working.
+func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	y := w.pushCommit(a, "y")
+	z := w.pushCommit(b, "z")
+	_, _, _, _, loserID := conflictParts(w, a, b, y, z)
+
+	real := "main-" + loserID + "/x"
+	w.git(a.work, "branch", real, x)
+	w.git(a.work, "push", "origin", real)
+	w.sync(a.folder, b.folder)
+
+	for range 2 {
+		_, stderr, err := w.gitSplit(a.work, "fetch", "origin")
+		if err != nil {
+			t.Fatalf("fetch: %v\n%s", err, stderr)
+		}
+		for _, want := range []string{"shown as", "refs/heads/main-" + loserID, "refs/heads/" + real} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("warning missing %q:\n%s", want, stderr)
+			}
+		}
+	}
+	shown := "refs/heads/main-" + loserID + "-" + loserID
+	if _, ok := w.lsRemote("", "syncfolder::"+a.folder)[shown]; !ok {
+		t.Fatalf("renamed conflict name %s not fetchable", shown)
+	}
+}
+
 func TestUserHooksDoNotReachInternalRepos(t *testing.T) {
 	w := newWorld(t)
 	hooks := filepath.Join(w.root, "hooks")

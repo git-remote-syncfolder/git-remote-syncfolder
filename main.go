@@ -19,7 +19,7 @@ func main() {
 		os.Exit(1)
 	}
 	if err := helper.Run(os.Args[1], os.Args[2]); err != nil {
-		fmt.Fprintln(os.Stderr, "git-remote-syncfolder:", err)
+		fmt.Fprintln(os.Stderr, "git-remote-syncfolder:", helper.Sanitize(err.Error()))
 		os.Exit(1)
 	}
 }

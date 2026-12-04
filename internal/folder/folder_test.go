@@ -36,7 +36,8 @@ func TestFolderFormat(t *testing.T) {
 		{[]string{MarkerPrefix + "v1-sha256"}, "sha256", false},
 		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v1-sha256"}, "", true},
 		{[]string{MarkerPrefix + "v2"}, "", true},
-		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v2-sha1"}, "", true},
+		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v2-sha1"}, "sha1", false},
+		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v1-sha1.sync-conflict-20261203-010101"}, "sha1", false},
 		{[]string{MarkerPrefix + "v1-md5"}, "", true},
 	} {
 		f := Folder(t.TempDir())
@@ -98,6 +99,29 @@ func TestFolderUsable(t *testing.T) {
 	}
 	if err := f.Usable(); err != nil {
 		t.Fatalf("initialized folder: %v", err)
+	}
+}
+
+func TestInitCheckoutRewritesAlternates(t *testing.T) {
+	id := "0123456789abcdef0123456789abcdef"
+	f := Folder(filepath.Join(t.TempDir(), "folder"))
+	if err := f.Create("sha1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.InitCheckout(id, "sha1"); err != nil {
+		t.Fatal(err)
+	}
+	alternates := f.Path(id+".git", "objects", "info", "alternates")
+	for _, content := range []string{"", "../../elsewhere\n", "../../objects"} {
+		if err := os.WriteFile(alternates, []byte(content), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.InitCheckout(id, "sha1"); err != nil {
+			t.Fatalf("content %q: %v", content, err)
+		}
+		if b, err := os.ReadFile(alternates); err != nil || string(b) != "../../objects\n" {
+			t.Fatalf("content %q: alternates = %q, %v", content, b, err)
+		}
 	}
 }
 

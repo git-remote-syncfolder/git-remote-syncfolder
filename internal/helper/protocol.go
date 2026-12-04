@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
@@ -46,8 +47,29 @@ func Run(remote, url string) error {
 // stderr is where warnings and the conflict block go; tests may replace it.
 var stderr io.Writer = os.Stderr
 
-// warn prints a warning on stderr.
+// Sanitize replaces control and format characters with '?' so untrusted
+// names cannot inject terminal escapes; ordinary Unicode is kept.
+func Sanitize(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+// warn prints a warning on stderr after sanitizing its arguments.
 func warn(format string, a ...any) {
+	for i, v := range a {
+		switch v := v.(type) {
+		case string:
+			a[i] = Sanitize(v)
+		case error:
+			a[i] = Sanitize(v.Error())
+		case fmt.Stringer:
+			a[i] = Sanitize(v.String())
+		}
+	}
 	fmt.Fprintf(stderr, "git-remote-syncfolder: "+format+"\n", a...)
 }
 
@@ -77,8 +99,12 @@ func newHelper(remote, url string) (*helper, error) {
 	if _, err := git.Working.Run("config", "remote."+remote+".url"); err != nil {
 		return h, nil
 	}
-	if h.self, _ = git.Working.Run("config", "remote."+remote+".syncfolderid"); h.self != "" {
-		return h, nil
+	if id, _ := git.Working.Run("config", "remote."+remote+".syncfolderid"); id != "" {
+		if folder.ValidID(id) {
+			h.self = id
+			return h, nil
+		}
+		warn("remote.%s has an invalid syncfolderid %q; assigning a new one", remote, id)
 	}
 	if _, err := git.Working.Run("config", "remote."+remote+".prune", "true"); err != nil {
 		return nil, err
@@ -89,7 +115,9 @@ func newHelper(remote, url string) (*helper, error) {
 // newID gives the checkout a new random ID.
 func (h *helper) newID() error {
 	b := make([]byte, 16)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
 	h.self = hex.EncodeToString(b)
 	_, err := git.Working.Run("config", "remote."+h.remote+".syncfolderid", h.self)
 	return err
@@ -235,11 +263,21 @@ func (h *helper) list(out io.Writer) error {
 		fmt.Fprintf(out, ":object-format %s\n", format)
 	}
 	values := h.st.view.Values()
-	for _, ref := range slices.Sorted(maps.Keys(values)) {
-		if v := values[ref]; eventlog.IsObject(v) {
-			fmt.Fprintln(out, v, ref)
+	current, err := refs(h.c.Repo)
+	if err != nil {
+		return err
+	}
+	refs := slices.Collect(maps.Keys(values))
+	slices.SortFunc(refs, func(x, y eventlog.RefName) int { return strings.Compare(x.String(), y.String()) })
+	for _, ref := range refs {
+		v, ok := values[ref]
+		if !ok || current[ref] != v || eventlog.IsReservedRef(ref.String()) {
+			continue
+		}
+		if v.IsObject() {
+			fmt.Fprintln(out, v.String(), ref.String())
 		} else {
-			fmt.Fprintf(out, "@%s %s\n", v, ref)
+			fmt.Fprintf(out, "@%s %s\n", v.String(), ref.String())
 		}
 	}
 	fmt.Fprintln(out)

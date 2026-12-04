@@ -23,7 +23,13 @@ Do not edit, move or delete files in it; use Git with a syncfolder:: URL.
 https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder
 `
 
-var checkoutRepoName = regexp.MustCompile(`^[0-9a-f]{32}\.git$`)
+var (
+	checkoutRepoName = regexp.MustCompile(`^[0-9a-f]{32}\.git$`)
+	checkoutID       = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
+
+// ValidID reports whether id is a checkout ID.
+func ValidID(id string) bool { return checkoutID.MatchString(id) }
 
 // Path joins elem to the folder's path.
 func (f Folder) Path(elem ...string) string {
@@ -60,21 +66,35 @@ func (f Folder) IDs() ([]string, error) {
 // MarkerPrefix starts the name of the folder's format marker.
 const MarkerPrefix = "git-remote-syncfolder-marker-"
 
+// markerName is the exact name of a format marker this version writes.
+func markerName(format string) string { return MarkerPrefix + "v1-" + format }
+
 // Format returns the object format named by the folder's
 // git-remote-syncfolder-marker-v1-<format> marker, or "" for a missing marker.
 func (f Folder) Format() (string, error) {
-	markers, err := f.entries(func(de fs.DirEntry) bool { return strings.HasPrefix(de.Name(), MarkerPrefix) })
-	if err != nil || len(markers) == 0 {
+	var markers, unknown []string
+	entries, err := f.entries(func(de fs.DirEntry) bool { return strings.HasPrefix(de.Name(), MarkerPrefix) })
+	if err != nil {
 		return "", err
+	}
+	for _, name := range entries {
+		switch name {
+		case markerName("sha1"), markerName("sha256"):
+			markers = append(markers, name)
+		default:
+			unknown = append(unknown, name)
+		}
+	}
+	if len(markers) == 0 {
+		if len(unknown) == 0 {
+			return "", nil
+		}
+		return "", fmt.Errorf("%s has marker %q; this version of git-remote-syncfolder only reads %q or %q", f, unknown[0], markerName("sha1"), markerName("sha256"))
 	}
 	if len(markers) > 1 {
 		return "", fmt.Errorf("%s has several markers (%s): two machines initialized it with different object formats; delete the folder and push again", f, strings.Join(markers, ", "))
 	}
-	format, _ := strings.CutPrefix(markers[0], MarkerPrefix+"v1-")
-	if format != "sha1" && format != "sha256" {
-		return "", fmt.Errorf("%s has marker %s; this version of git-remote-syncfolder only reads %sv1-sha1 or %sv1-sha256", f, markers[0], MarkerPrefix, MarkerPrefix)
-	}
-	return format, nil
+	return strings.TrimPrefix(markers[0], MarkerPrefix+"v1-"), nil
 }
 
 // Usable returns an error unless f is a syncfolder folder or does not exist yet.
@@ -106,7 +126,7 @@ func (f Folder) Create(format string) error {
 	if err := createFile(f.Path("README.txt"), readme); err != nil {
 		return err
 	}
-	return createFile(f.Path(MarkerPrefix+"v1-"+format), "")
+	return createFile(f.Path(markerName(format)), "")
 }
 
 // createFile writes a file unless it exists.
@@ -126,9 +146,12 @@ func createFile(path, content string) error {
 // empty tree for events is written before the alternates, so it never
 // freshens a shared pack.
 func (f Folder) InitCheckout(id, format string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("invalid checkout ID %q", id)
+	}
 	dir := f.Path(id + ".git")
 	alternates := filepath.Join(dir, "objects", "info", "alternates")
-	if _, err := os.Stat(alternates); err == nil {
+	if b, err := os.ReadFile(alternates); err == nil && string(b) == "../../objects\n" {
 		return nil
 	}
 	args := []string{"init", "-q", "--bare", "--template=", "--object-format=" + format}

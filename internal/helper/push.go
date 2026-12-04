@@ -35,14 +35,19 @@ func (h *helper) push(arg string, in *bufio.Reader, out io.Writer) error {
 	}
 	err := h.apply(specs)
 	for _, s := range specs {
-		if err != nil {
-			fmt.Fprintln(out, "error", s.dst, strings.ReplaceAll(err.Error(), "\n", " "))
-		} else {
-			fmt.Fprintln(out, "ok", s.dst)
-		}
+		writePushResult(out, s.dst, err)
 	}
 	fmt.Fprintln(out)
 	return nil
+}
+
+// writePushResult reports one push command on the protocol stream.
+func writePushResult(out io.Writer, dst string, err error) {
+	if err != nil {
+		fmt.Fprintln(out, "error", Sanitize(dst), Sanitize(strings.ReplaceAll(err.Error(), "\n", " ")))
+	} else {
+		fmt.Fprintln(out, "ok", Sanitize(dst))
+	}
 }
 
 // apply writes the push as one event: objects to the store, the event to the
@@ -67,16 +72,20 @@ func (h *helper) apply(specs []pushSpec) error {
 	c := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects)
 	anc, v := git.NewAncestry(c), h.st.view
 	head, _ := git.Working.Run("symbolic-ref", "-q", "HEAD")
-	_, hasHead := v.Refs["HEAD"]
-	changes := map[string]*eventlog.Change{}
-	get := func(ref string) *eventlog.Change {
+	_, hasHead := v.Refs[eventlog.Head]
+	changes := map[eventlog.RefName]*eventlog.Change{}
+	get := func(ref eventlog.RefName) *eventlog.Change {
 		if changes[ref] == nil {
-			changes[ref] = &eventlog.Change{Ref: ref, Value: "-"}
+			changes[ref] = &eventlog.Change{Ref: ref, Value: eventlog.DeleteValue()}
 		}
 		return changes[ref]
 	}
 	for _, s := range specs {
-		if e, ok := v.Names[s.dst]; ok {
+		dst, err := eventlog.ParseRef(s.dst)
+		if err != nil {
+			return fmt.Errorf("%q is not a valid ref", s.dst)
+		}
+		if e, ok := v.Names[dst]; ok {
 			if s.src != "" {
 				return fmt.Errorf("%s is a conflict branch and accepts only deletes; merge it into %s", s.dst, e.Ref)
 			}
@@ -84,20 +93,23 @@ func (h *helper) apply(specs []pushSpec) error {
 			ch.Replaces = append(ch.Replaces, e.ID)
 			continue
 		}
-		if strings.HasPrefix(s.dst, "refs/syncfolder/") {
-			return fmt.Errorf("%s is reserved", s.dst)
-		}
-		ch := get(s.dst)
+		ch := get(dst)
 		if s.src != "" {
-			if ch.Value, err = git.Working.Run("rev-parse", "--verify", s.src); err != nil {
+			raw, err := git.Working.Run("rev-parse", "--verify", s.src)
+			if err != nil {
+				return err
+			}
+			if ch.Value, err = eventlog.ParseValue(raw, format); err != nil {
 				return err
 			}
 			name, _ := git.Working.Run("rev-parse", "--symbolic-full-name", s.src)
-			if head != "" && name == head && strings.HasPrefix(s.dst, "refs/heads/") && !hasHead {
-				get("HEAD").Value = s.dst
+			if head != "" && name == head && dst.IsBranch() && !hasHead {
+				if value, err := eventlog.ParseValue(dst.String(), format); err == nil {
+					get(eventlog.Head).Value = value
+				}
 			}
 		}
-		rv := v.Refs[s.dst]
+		rv := v.Ref(dst)
 		ch.Rewrite = rv.Rewrite(ch.Value, anc)
 		ch.Replaces = append(ch.Replaces, rv.Replaces(ch.Value, h.self, anc)...)
 	}
@@ -138,7 +150,8 @@ func (h *helper) apply(specs []pushSpec) error {
 }
 
 // write stores the objects of ev, commits it on ownTip and sets the own
-// checkout repo's log and plain refs in one transaction.
+// checkout repo's log and plain refs in one transaction; if that fails, the
+// log alone, then each plain ref that can be stored.
 func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, anc eventlog.Ancestry) error {
 	if err := h.f.Create(format); err != nil {
 		return err
@@ -172,6 +185,17 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, anc
 	for name := range post.Names {
 		delete(want, name)
 	}
-	_, err = syncRefs(g, want, "update refs/syncfolder/log "+ev.ID+" "+cmp.Or(ownTip, strings.Repeat("0", len(ev.ID))))
+	logRef := "refs/syncfolder/log"
+	old := cmp.Or(ownTip, strings.Repeat("0", len(ev.ID)))
+	if _, err = syncRefs(g, want, "update "+logRef+" "+ev.ID+" "+old); err == nil {
+		return nil
+	}
+	// The event log is mandatory; plain refs are only a recovery snapshot.
+	if cur, _ := g.Run("for-each-ref", "--format=%(objectname)", logRef); cur != ev.ID {
+		if _, err := g.Run("update-ref", logRef, ev.ID, old); err != nil {
+			return err
+		}
+	}
+	_, err = syncRefsEach(g, want)
 	return err
 }

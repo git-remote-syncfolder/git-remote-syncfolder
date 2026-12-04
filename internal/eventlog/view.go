@@ -4,11 +4,16 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Ancestry reports whether commit a is an ancestor of or equal to commit b,
-// peeling tags; it is false for any other object.
-type Ancestry interface{ IsAncestor(a, b string) bool }
+// peeling tags; it is false for any other object. Independent returns the
+// values not reachable from another value in one call.
+type Ancestry interface {
+	IsAncestor(a, b OID) bool
+	Independent(values []OID) []OID
+}
 
 // Entry is one change in its event, the (event, ref) pair of the event log.
 type Entry struct {
@@ -22,20 +27,70 @@ type RefView struct{ candidates, live []Entry }
 // Live returns the live entries, winner first.
 func (rv RefView) Live() []Entry { return rv.live }
 
-// View is the combined view of all logs: each ref, and the conflict names of
-// the live entries not shown.
+// Collision is a ref dropped because it cannot coexist with Kept.
+type Collision struct{ Dropped, Kept RefName }
+
+// Rename is a ref shown as Shown because it clashes with Kept.
+type Rename struct {
+	Name, Kept, Shown RefName
+	view              RefView
+}
+
+// View is the combined view of all logs: each ref, the conflict names of the
+// live entries not shown, the refs renamed on a name clash, the ones dropped
+// when even the renamed name clashes, and HEAD's dropped target.
 type View struct {
-	Refs  map[string]RefView
-	Names map[string]Entry
+	Refs       map[RefName]RefView
+	Names      map[RefName]Entry
+	Renamed    []Rename
+	Dropped    []Collision
+	HeadTarget RefName
+}
+
+// Ref returns the view of a shown ref or of its renamed original.
+func (v View) Ref(name RefName) RefView {
+	if rv, ok := v.Refs[name]; ok {
+		return rv
+	}
+	for _, r := range v.Renamed {
+		if r.Name == name {
+			return r.view
+		}
+	}
+	return RefView{}
 }
 
 // isAncestor is a.IsAncestor for values; deletes and symbolic ref targets have no ancestry.
-func isAncestor(a Ancestry, x, y string) bool {
-	return IsObject(x) && IsObject(y) && a.IsAncestor(x, y)
+func isAncestor(a Ancestry, x, y Value) bool {
+	xo, xok := x.OID()
+	yo, yok := y.OID()
+	return xok && yok && a.IsAncestor(xo, yo)
 }
 
 // contains reports whether value x includes value y.
-func contains(a Ancestry, x, y string) bool { return x == y || isAncestor(a, y, x) }
+func contains(a Ancestry, x, y Value) bool {
+	if x == y {
+		return true
+	}
+	return isAncestor(a, y, x)
+}
+
+// entryOrder is Combine's ordering: newest first, ties by checkout ID and event ID.
+func entryOrder(x, y Entry) int {
+	return cmp.Or(cmp.Compare(y.Date, x.Date), strings.Compare(x.Checkout, y.Checkout), strings.Compare(x.ID, y.ID))
+}
+
+type refResult struct {
+	ref RefName
+	rv  RefView
+}
+
+type candidate struct {
+	name  RefName
+	entry Entry
+	rv    *RefView
+	ref   bool
+}
 
 // Combine computes the view of the events of all logs; every checkout agrees
 // on it: the newest live entry wins, ties broken by checkout ID.
@@ -45,44 +100,201 @@ func Combine(events []Event, a Ancestry) View {
 	for _, ev := range events {
 		for _, c := range ev.Changes {
 			for _, id := range c.Replaces {
-				replaced[key{id, c.Ref}] = true
+				replaced[key{id, c.Ref.name}] = true
 			}
 		}
 	}
-	v := View{Refs: map[string]RefView{}, Names: map[string]Entry{}}
+
+	groups := map[string][]Entry{}
+	var order []string
 	for i := range events {
 		for _, c := range events[i].Changes {
-			if c.Value != "-" && !replaced[key{events[i].ID, c.Ref}] {
-				rv := v.Refs[c.Ref]
-				rv.candidates = append(rv.candidates, Entry{&events[i], c})
-				v.Refs[c.Ref] = rv
+			if c.Value.IsDelete() || replaced[key{events[i].ID, c.Ref.name}] {
+				continue
+			}
+			if _, ok := groups[c.Ref.name]; !ok {
+				order = append(order, c.Ref.name)
+			}
+			groups[c.Ref.name] = append(groups[c.Ref.name], Entry{&events[i], c})
+		}
+	}
+
+	var results []refResult
+	for _, name := range order {
+		rv := RefView{candidates: groups[name]}
+		rv.live = liveEntries(a, rv.candidates)
+		slices.SortFunc(rv.live, entryOrder)
+		results = append(results, refResult{rv.live[0].Ref, rv})
+	}
+
+	var candidates []candidate
+	for i := range results {
+		res := &results[i]
+		candidates = append(candidates, candidate{res.ref, res.rv.live[0], &res.rv, true})
+		for _, e := range res.rv.live[1:] {
+			if e.Value == res.rv.live[0].Value || !res.ref.UnderRefs() {
+				continue
+			}
+			if name, err := e.Ref.Conflict(e.Checkout); err == nil {
+				candidates = append(candidates, candidate{name, e, &res.rv, false})
 			}
 		}
 	}
-	for ref, rv := range v.Refs {
-		for _, c := range rv.candidates {
-			if c.Rewrite || !slices.ContainsFunc(rv.candidates, func(d Entry) bool {
-				return contains(a, d.Value, c.Value) && !contains(a, c.Value, d.Value)
-			}) {
-				rv.live = append(rv.live, c)
+	return settle(candidates)
+}
+
+// settle keeps each name unless it clashes, renames it once, and drops it if
+// the renamed name still clashes.
+func settle(candidates []candidate) View {
+	slices.SortFunc(candidates, func(x, y candidate) int {
+		if c := entryOrder(x.entry, y.entry); c != 0 {
+			return c
+		}
+		if x.ref != y.ref {
+			if x.ref {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(x.name.name, y.name.name)
+	})
+
+	v := View{Refs: map[RefName]RefView{}, Names: map[RefName]Entry{}}
+	kept := keptNames{}
+	for _, n := range candidates {
+		parts := strings.Split(n.name.name, "/")
+		if clash, ok := kept.clash(parts); ok {
+			shown, err := renamedName(n.name, n.entry.Checkout)
+			if err == nil {
+				shownParts := strings.Split(shown.name, "/")
+				if _, ok := kept.clash(shownParts); !ok {
+					kept.add(shown, shownParts)
+					v.Names[shown] = n.entry
+					v.Renamed = append(v.Renamed, Rename{n.name, clash, shown, *n.rv})
+					continue
+				}
+			}
+			v.Dropped = append(v.Dropped, Collision{n.name, clash})
+			continue
+		}
+		kept.add(n.name, parts)
+		if n.ref {
+			v.Refs[n.name] = *n.rv
+		} else {
+			v.Names[n.name] = n.entry
+		}
+	}
+	if head, ok := v.Refs[Head]; ok {
+		if target, ok := head.live[0].Value.Ref(); ok {
+			if _, shown := v.Refs[target]; !shown {
+				delete(v.Refs, Head)
+				v.HeadTarget = target
 			}
 		}
-		slices.SortFunc(rv.live, func(x, y Entry) int {
-			return cmp.Or(cmp.Compare(y.Date, x.Date), strings.Compare(x.Checkout, y.Checkout))
-		})
-		for _, e := range rv.live[1:] {
-			if e.Value != rv.live[0].Value && strings.HasPrefix(ref, "refs/") {
-				v.Names[ref+"-"+e.Checkout] = e
-			}
-		}
-		v.Refs[ref] = rv
 	}
 	return v
 }
 
+// prefixInfo is one kept path prefix: its original casing, a kept name below
+// it, and whether the prefix is itself a kept name.
+type prefixInfo struct {
+	original string
+	ref      RefName
+	leaf     bool
+}
+
+// keptNames maps the lower-cased path prefixes of kept names to their info.
+type keptNames map[string]prefixInfo
+
+// add records every lower-cased prefix of a kept name.
+func (k keptNames) add(name RefName, parts []string) {
+	for i := range parts {
+		lower := foldKey(strings.Join(parts[:i+1], "/"))
+		original := strings.Join(parts[:i+1], "/")
+		info, ok := k[lower]
+		if !ok {
+			info = prefixInfo{original: original, ref: name}
+		}
+		if i == len(parts)-1 {
+			info.leaf = true
+			info.ref = name
+		}
+		k[lower] = info
+	}
+}
+
+// clash reports a kept name that shares a lower-cased prefix, or whose prefix
+// entry has a different original casing.
+func (k keptNames) clash(parts []string) (RefName, bool) {
+	for i := range parts {
+		lower := foldKey(strings.Join(parts[:i+1], "/"))
+		info, ok := k[lower]
+		if !ok {
+			continue
+		}
+		if info.original != strings.Join(parts[:i+1], "/") {
+			return info.ref, true
+		}
+		if i == len(parts)-1 || info.leaf {
+			return info.ref, true
+		}
+	}
+	return RefName{}, false
+}
+
+// foldKey maps each rune to the smallest rune in its simple-fold orbit.
+func foldKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		min := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < min {
+				min = f
+			}
+		}
+		b.WriteRune(min)
+	}
+	return b.String()
+}
+
+// renamedName appends id to the first component after refs/<namespace>/.
+func renamedName(name RefName, id string) (RefName, error) {
+	parts := strings.Split(name.name, "/")
+	switch {
+	case len(parts) >= 3:
+		parts[2] += "-" + id
+	case len(parts) == 2:
+		parts[1] += "-" + id
+	}
+	return ParseRef(strings.Join(parts, "/"))
+}
+
+// liveEntries returns the candidates no other candidate strictly contains,
+// plus the rewrites, which are always live.
+func liveEntries(a Ancestry, cs []Entry) []Entry {
+	var values []OID
+	for _, c := range cs {
+		if oid, ok := c.Value.OID(); ok {
+			values = append(values, oid)
+		}
+	}
+	maximal := map[OID]bool{}
+	for _, id := range a.Independent(values) {
+		maximal[id] = true
+	}
+	var live []Entry
+	for _, c := range cs {
+		oid, ok := c.Value.OID()
+		if c.Rewrite || !ok || maximal[oid] {
+			live = append(live, c)
+		}
+	}
+	return live
+}
+
 // Values maps each ref and conflict name of the view to its value.
-func (v View) Values() map[string]string {
-	m := map[string]string{}
+func (v View) Values() map[RefName]Value {
+	m := map[RefName]Value{}
 	for ref, rv := range v.Refs {
 		m[ref] = rv.live[0].Value
 	}
@@ -94,14 +306,15 @@ func (v View) Values() map[string]string {
 
 // Rewrite reports whether pushing value, a commit or a tag peeling to one, does
 // not include the shown entry.
-func (rv RefView) Rewrite(value string, a Ancestry) bool {
-	return len(rv.live) > 0 && isAncestor(a, value, value) && !contains(a, value, rv.live[0].Value)
+func (rv RefView) Rewrite(value Value, a Ancestry) bool {
+	oid, ok := value.OID()
+	return len(rv.live) > 0 && ok && a.IsAncestor(oid, oid) && !contains(a, value, rv.live[0].Value)
 }
 
 // Replaces returns the events whose entries a push of value replaces: every
 // candidate except the other live entries value does not contain, and always
 // the pushing checkout's own entries, which it has seen.
-func (rv RefView) Replaces(value, self string, a Ancestry) []string {
+func (rv RefView) Replaces(value Value, self string, a Ancestry) []string {
 	var ids []string
 	for _, c := range rv.candidates {
 		kept := c.Checkout != self && slices.ContainsFunc(rv.live[1:], func(l Entry) bool { return l.ID == c.ID }) && !contains(a, value, c.Value)
