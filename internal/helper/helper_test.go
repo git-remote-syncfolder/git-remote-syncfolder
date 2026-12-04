@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -9,8 +10,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
 // isolate gives the test its own Git config, where bare repos need an explicit --git-dir.
@@ -379,4 +383,225 @@ func snapshot(t *testing.T, dir string) map[string]string {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// noAncestry is an ancestry where nothing contains anything, so every entry is live.
+type noAncestry struct{}
+
+func (noAncestry) IsAncestor(a, b string) bool { return false }
+
+func TestEventNameRoundTrip(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	x := a.commit("x")
+	host, _ := os.Hostname()
+	// git rev-parse resolves symlinks (e.g. /var -> /private/var); match it.
+	dir, err := filepath.EvalSymlinks(a.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := host + ":" + dir
+	t.Setenv("GIT_WORK_TREE", a.dir)
+	a.mustPush(branch("main"))
+	id := a.id()
+
+	// The event commit is authored as <hostname>:<working tree>.
+	if got := gitIn(t, root, "--git-dir="+folder.Folder(f).Path(id+".git"), "log", "--format=%an", "-1", "refs/syncfolder/log"); got != want {
+		t.Fatalf("author name = %q, want %q", got, want)
+	}
+	// Reading the log back fills Event.Name.
+	h := a.session()
+	defer h.close()
+	if err := h.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.st.events) != 1 || h.st.events[0].Name != want {
+		t.Fatalf("events = %+v, want one with Name %q", h.st.events, want)
+	}
+	for _, ch := range h.st.events[0].Changes {
+		if ch.Ref == "refs/heads/main" && ch.Value == x {
+			return
+		}
+	}
+	t.Fatalf("event changes = %+v, want refs/heads/main=%s", h.st.events[0].Changes, x)
+}
+
+func TestCheckoutNameWithoutHost(t *testing.T) {
+	if got := checkoutName("", "/Users/m/wt"); got != "/Users/m/wt" {
+		t.Errorf("name without host = %q", got)
+	}
+	if got := checkoutName("host", "/Users/m/wt"); got != "host:/Users/m/wt" {
+		t.Errorf("name with host = %q", got)
+	}
+}
+
+func TestLogTreatsLegacyNameAsNone(t *testing.T) {
+	root := isolate(t)
+	repo := filepath.Join(root, "repo")
+	gitIn(t, root, "init", "-q", "--bare", repo)
+	g := git.Bare(repo)
+	tree, err := g.Run("mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := g.With("GIT_AUTHOR_NAME=git-remote-syncfolder", "GIT_AUTHOR_EMAIL=legacy",
+		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=git-remote-syncfolder",
+		"GIT_COMMITTER_EMAIL=legacy", "GIT_COMMITTER_DATE=1760000000 +0000")
+	commit, err := legacy.Pipe("refs/heads/main deadbeef replaces\n", "commit-tree", tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Run("update-ref", "refs/syncfolder/log", commit); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &cache{Repo: git.Bare(repo)}
+	evs, err := c.log("checkout", "refs/syncfolder/log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Name != "" || evs[0].Checkout != "checkout" || evs[0].Changes[0].Value != "deadbeef" {
+		t.Fatalf("events = %+v", evs)
+	}
+}
+
+func TestDivergedBlock(t *testing.T) {
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+
+	events := []eventlog.Event{
+		{ID: "e1", Checkout: "other", Name: "other-host:/Users/m/proj", Date: 2000000000,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "9999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},
+	}
+	v := eventlog.Combine(events, noAncestry{})
+	(&cache{self: "myid"}).diverged(v, "refs/heads/main")
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("block has %d lines:\n%s", len(lines), buf.String())
+	}
+	if lines[0] != "git-remote-syncfolder: main diverged; the newest push wins" {
+		t.Errorf("header = %q", lines[0])
+	}
+	if !strings.Contains(lines[1], "main") || !strings.Contains(lines[1], "9999999") ||
+		!strings.Contains(lines[1], "other-host:/Users/m/proj") || strings.Contains(lines[1], "this checkout") {
+		t.Errorf("winner line = %q", lines[1])
+	}
+	if !strings.Contains(lines[2], "main-myid") || !strings.Contains(lines[2], "1111111") ||
+		!strings.Contains(lines[2], "my-host:/Users/m/proj (this checkout)") {
+		t.Errorf("loser line = %q", lines[2])
+	}
+	// The variable-length checkout name comes last, after the date.
+	for i, d := range []int64{2000000000, 1000000000} {
+		date := time.Unix(d, 0).Format("2006-01-02 15:04")
+		if strings.Index(lines[i+1], date) < 0 || strings.Index(lines[i+1], date) > strings.Index(lines[i+1], "host:/Users/m/proj") {
+			t.Errorf("line %d does not end with the checkout name: %q", i+1, lines[i+1])
+		}
+	}
+	if lines[3] != "your push of main is now main-myid" {
+		t.Errorf("your-push line = %q", lines[3])
+	}
+}
+
+func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+
+	// A and B push the same commit; C diverges and loses. A's entry has the
+	// same value as the winner, so it has no conflict name and must be omitted.
+	events := []eventlog.Event{
+		{ID: "eA", Checkout: "A", Date: 1,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+		{ID: "eB", Checkout: "B", Date: 3,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+		{ID: "eC", Checkout: "C", Name: "chost:/c", Date: 2,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},
+	}
+	v := eventlog.Combine(events, noAncestry{})
+	(&cache{self: "C"}).diverged(v, "refs/heads/main")
+
+	out := buf.String()
+	if !strings.Contains(out, "main diverged") {
+		t.Fatalf("missing header:\n%s", out)
+	}
+	if strings.Contains(out, "main-A") {
+		t.Fatalf("listed an entry without a conflict name:\n%s", out)
+	}
+	if !strings.Contains(out, "main-C") || !strings.Contains(out, "chost:/c (this checkout)") {
+		t.Fatalf("missing conflict entry main-C:\n%s", out)
+	}
+	if !strings.Contains(out, "your push of main is now main-C") {
+		t.Fatalf("missing your-push line:\n%s", out)
+	}
+}
+
+func TestDivergedAlignsNonASCII(t *testing.T) {
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+
+	events := []eventlog.Event{
+		{ID: "e1", Checkout: "myid", Name: "host:/Müller", Date: 2000000000,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+		{ID: "e2", Checkout: "other", Name: "host:/b", Date: 1000000000,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},
+	}
+	v := eventlog.Combine(events, noAncestry{})
+	(&cache{self: "myid"}).diverged(v, "refs/heads/main")
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("block has %d lines:\n%s", len(lines), buf.String())
+	}
+	date := func(sec int64) string { return time.Unix(sec, 0).Format("2006-01-02 15:04") }
+	// Only the ref column is padded: the name (here with "Müller") ends the line.
+	want := []string{
+		fmt.Sprintf("  %-10s  %s  %s  %s", "main", "1111111", date(2000000000), "host:/Müller (this checkout)"),
+		fmt.Sprintf("  %-10s  %s  %s  %s", "main-other", "9999999", date(1000000000), "host:/b"),
+	}
+	for i, w := range want {
+		if lines[i+1] != w {
+			t.Errorf("line %d = %q, want %q", i+1, lines[i+1], w)
+		}
+	}
+}
+
+func TestDivergedQuiet(t *testing.T) {
+	old := stderr
+	var buf strings.Builder
+	stderr = &buf
+	defer func() { stderr = old }()
+
+	events := []eventlog.Event{
+		{ID: "e1", Checkout: "other", Name: "other-host:/Users/m/proj", Date: 2000000000,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "9999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
+			Changes: []eventlog.Change{{Ref: "refs/heads/main", Value: "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}},
+	}
+	v := eventlog.Combine(events, noAncestry{})
+	(&cache{self: "myid", quiet: true}).diverged(v, "refs/heads/main")
+	if buf.String() != "" {
+		t.Fatalf("quiet block printed: %q", buf.String())
+	}
+}
+
+func TestOptionVerbosity(t *testing.T) {
+	h := &helper{}
+	if got := h.option("verbosity 0"); got != "ok" || !h.quiet {
+		t.Fatalf("option verbosity 0 = %q, quiet = %v", got, h.quiet)
+	}
+	if got := h.option("verbosity 1"); got != "ok" || h.quiet {
+		t.Fatalf("option verbosity 1 = %q, quiet = %v", got, h.quiet)
+	}
+	if got := h.option("verbosity x"); got != "unsupported" {
+		t.Fatalf("option verbosity x = %q", got)
+	}
 }

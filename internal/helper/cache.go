@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"text/tabwriter"
+	"time"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
@@ -17,10 +20,11 @@ import (
 // combined view; it is locked while open.
 type cache struct {
 	git.Repo
-	dir  string
-	f    folder.Folder
-	self string
-	lock *os.File
+	dir   string
+	f     folder.Folder
+	self  string
+	quiet bool
+	lock  *os.File
 }
 
 // state is a refreshed cache: all accepted events, their view, the folder tip
@@ -40,7 +44,7 @@ func openCache(dir string, f folder.Folder, self, format string) (*cache, error)
 	if err != nil {
 		return nil, err
 	}
-	c := &cache{git.Bare(dir), dir, f, self, l}
+	c := &cache{Repo: git.Bare(dir), dir: dir, f: f, self: self, lock: l}
 	own, err := c.Run("rev-parse", "--show-object-format")
 	if err == nil && (format == "" || own == format) {
 		return c, nil
@@ -206,7 +210,7 @@ func (c *cache) checkSelf(own string) (split bool, err error) {
 
 // log parses the events of checkout that git log selects with args, newest first.
 func (c *cache) log(checkout string, args ...string) ([]eventlog.Event, error) {
-	out, err := c.Run(append([]string{"log", "--format=%H %ct%n%B%x00"}, args...)...)
+	out, err := c.Run(append([]string{"log", "--format=%H %ct %an%n%B%x00"}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -216,26 +220,91 @@ func (c *cache) log(checkout string, args ...string) ([]eventlog.Event, error) {
 		if head == "" {
 			continue
 		}
-		id, date, _ := strings.Cut(head, " ")
+		id, rest, _ := strings.Cut(head, " ")
+		date, name, _ := strings.Cut(rest, " ")
+		if name == "git-remote-syncfolder" {
+			name = ""
+		}
 		d, err := strconv.ParseInt(date, 10, 64)
 		cs, err2 := eventlog.Parse(msg)
 		if err := errors.Join(err, err2); err != nil {
 			return nil, fmt.Errorf("event %s: %w", id, err)
 		}
-		evs = append(evs, eventlog.Event{ID: id, Checkout: checkout, Date: d, Changes: cs})
+		evs = append(evs, eventlog.Event{ID: id, Checkout: checkout, Name: name, Date: d, Changes: cs})
 	}
 	return evs, nil
 }
 
-// writeView sets the cache refs to the view and lists new conflict names.
+// writeView sets the cache refs to the view and reports newly diverged refs.
 func (c *cache) writeView(v eventlog.View) error {
 	created, err := syncRefs(c.Repo, v.Values())
+	var diverged []string
 	for _, ref := range created {
-		if _, ok := v.Names[ref]; ok {
-			warn("new conflict branch %s", ref)
+		if e, ok := v.Names[ref]; ok && !slices.Contains(diverged, e.Ref) {
+			diverged = append(diverged, e.Ref)
 		}
 	}
+	for _, ref := range slices.Sorted(slices.Values(diverged)) {
+		c.diverged(v, ref)
+	}
 	return err
+}
+
+// diverged prints one block for a ref whose conflict names just appeared: the
+// winner and each entry that actually has a conflict name. Only sessions with a
+// persistent cache report it, so anonymous ones (no checkout) stay silent; quiet
+// sessions skip it too.
+func (c *cache) diverged(v eventlog.View, ref string) {
+	if c.quiet || c.self == "" {
+		return
+	}
+	type line struct{ shown, id, date, name string }
+	live := v.Refs[ref].Live()
+	var lines []line
+	var losers []string
+	for i, e := range live {
+		shown := shortRef(ref)
+		if i > 0 {
+			if _, ok := v.Names[ref+"-"+e.Checkout]; !ok {
+				continue // same value as the winner, no conflict name
+			}
+			shown = shortRef(ref) + "-" + e.Checkout
+			losers = append(losers, shown)
+		}
+		name := e.Name
+		if name == "" {
+			name = e.Checkout
+		}
+		if e.Checkout == c.self {
+			name += " (this checkout)"
+		}
+		lines = append(lines, line{shown, abbrev(e.Value), time.Unix(e.Date, 0).Format("2006-01-02 15:04"), name})
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "git-remote-syncfolder: %s diverged; the newest push wins\n", shortRef(ref))
+	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	for _, l := range lines {
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", l.shown, l.id, l.date, l.name)
+	}
+	tw.Flush()
+	if slices.Contains(losers, shortRef(ref)+"-"+c.self) {
+		fmt.Fprintf(&b, "your push of %s is now %s\n", shortRef(ref), shortRef(ref)+"-"+c.self)
+	}
+	fmt.Fprint(stderr, b.String())
+}
+
+// shortRef drops the refs/heads/ prefix so branches read like Git shows them;
+// other refs (e.g. tags) stay full.
+func shortRef(ref string) string {
+	return strings.TrimPrefix(ref, "refs/heads/")
+}
+
+// abbrev shortens an object id to its first seven characters.
+func abbrev(oid string) string {
+	if len(oid) > 7 {
+		return oid[:7]
+	}
+	return oid
 }
 
 // revs lists the object values of evs as rev-list input lines with a prefix.

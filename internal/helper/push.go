@@ -154,7 +154,7 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, anc
 		return err
 	}
 	date := fmt.Sprintf("%d +0000", ev.Date)
-	g := h.f.Repo(h.self).With("GIT_AUTHOR_NAME=git-remote-syncfolder", "GIT_AUTHOR_EMAIL="+h.self, "GIT_AUTHOR_DATE="+date,
+	g := h.f.Repo(h.self).With("GIT_AUTHOR_NAME="+h.name(), "GIT_AUTHOR_EMAIL="+h.self, "GIT_AUTHOR_DATE="+date,
 		"GIT_COMMITTER_NAME=git-remote-syncfolder", "GIT_COMMITTER_EMAIL="+h.self, "GIT_COMMITTER_DATE="+date)
 	tree, err := g.Run("hash-object", "-t", "tree", "--stdin")
 	if err != nil {

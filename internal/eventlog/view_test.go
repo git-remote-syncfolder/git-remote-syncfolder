@@ -40,7 +40,7 @@ func ev(t *testing.T, id, checkout string, date int64, msg string) Event {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Event{id, checkout, date, cs}
+	return Event{ID: id, Checkout: checkout, Date: date, Changes: cs}
 }
 
 func checkView(t *testing.T, v View, want map[string]string) {

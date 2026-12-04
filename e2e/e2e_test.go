@@ -465,6 +465,38 @@ func testPushClone(t *testing.T, w *world, format objFormat) {
 	}
 }
 
+// TestPushFromSubdirectoryNamesCheckout: the event commit names the checkout by
+// the working tree's top-level path, even when Git runs the helper from a
+// subdirectory.
+func TestPushFromSubdirectoryNamesCheckout(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+
+	sub := filepath.Join(a.work, "sub", "dir")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.commit(a, "y")
+	w.git(sub, "push", "origin", "main")
+
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := filepath.EvalSymlinks(a.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := w.cfg(a, "remote.origin.syncfolderid")
+	repo := filepath.Join(a.folder, id+".git")
+	got := strings.TrimSpace(w.git("", "--git-dir="+repo, "log", "-1", "--format=%an", "refs/syncfolder/log"))
+	if want := host + ":" + top; got != want {
+		t.Fatalf("event author name = %q, want %q", got, want)
+	}
+}
+
 func TestFastForwardAlternate(t *testing.T) {
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
@@ -550,6 +582,245 @@ func testConcurrentPushConflict(t *testing.T, w *world, format objFormat) {
 	assertNoConflict(t, w.lsRemote("", "syncfolder::"+b.folder))
 	if out := w.git(b.work, "branch", "-r"); strings.Contains(out, "origin/main-"+idA) || strings.Contains(out, "origin/main-"+idB) {
 		t.Fatalf("stale conflict branch not pruned: %s", out)
+	}
+}
+
+func TestConflictMessage(t *testing.T) {
+	for _, f := range []objFormat{sha1, sha256} {
+		t.Run(string(f), func(t *testing.T) {
+			testConflictMessage(t, newWorld(t), f)
+		})
+	}
+}
+
+func testConflictMessage(t *testing.T, w *world, format objFormat) {
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, format)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	w.pushCommit(a, "y")
+	z := w.pushCommit(b, "z")
+	w.syncBoth(a.folder, b.folder)
+
+	// The first fetch after the divergence reports the conflict on stderr.
+	_, stderrA, err := w.gitSplit(a.work, "fetch", "origin")
+	if err != nil {
+		t.Fatalf("a fetch: %v", err)
+	}
+	_, stderrB, err := w.gitSplit(b.work, "fetch", "origin")
+	if err != nil {
+		t.Fatalf("b fetch: %v", err)
+	}
+
+	winner, loser := a, b
+	if w.revParse(a.work, "origin/main") == z {
+		winner, loser = b, a
+	}
+	loserID := w.cfg(loser, "remote.origin.syncfolderid")
+	stderrWinner, stderrLoser := stderrA, stderrB
+	if winner == b {
+		stderrWinner, stderrLoser = stderrB, stderrA
+	}
+
+	// Both checkouts report the divergence and the loser's entry.
+	for _, out := range []string{stderrWinner, stderrLoser} {
+		for _, want := range []string{
+			"main diverged; the newest push wins",
+			"main-" + loserID,
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("stderr missing %q:\n%s", want, out)
+			}
+		}
+	}
+	// The winner's own entry is marked, and it has no "your push" line.
+	if !strings.Contains(stderrWinner, "(this checkout)") || strings.Contains(stderrWinner, "your push") {
+		t.Errorf("winner stderr:\n%s", stderrWinner)
+	}
+	// The loser is told its push ended up as the conflict branch.
+	if !strings.Contains(stderrLoser, "(this checkout)") ||
+		!strings.Contains(stderrLoser, "your push of main is now main-"+loserID) {
+		t.Errorf("loser stderr:\n%s", stderrLoser)
+	}
+	// The loser's checkout name (hostname:path) appears in both.
+	realLoserWork, err := filepath.EvalSymlinks(loser.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{stderrWinner, stderrLoser} {
+		if !strings.Contains(out, realLoserWork) {
+			t.Errorf("stderr missing the loser's checkout path %q:\n%s", realLoserWork, out)
+		}
+	}
+
+	// A routine fetch with an unchanged view reports nothing.
+	if _, out, err := w.gitSplit(a.work, "fetch", "origin"); err != nil || strings.Contains(out, "diverged") {
+		t.Fatalf("unchanged fetch: %v, stderr %q", err, out)
+	}
+}
+
+func TestConflictMessageQuiet(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	y := w.pushCommit(a, "y")
+	z := w.pushCommit(b, "z")
+	w.syncBoth(a.folder, b.folder)
+
+	// A quiet first fetch records the conflict without reporting it.
+	if _, out, err := w.gitSplit(a.work, "fetch", "-q", "origin"); err != nil || strings.Contains(out, "diverged") {
+		t.Fatalf("quiet fetch: %v, stderr %q", err, out)
+	}
+	// A normal fetch of the now-unchanged view also reports nothing.
+	if _, out, err := w.gitSplit(a.work, "fetch", "origin"); err != nil || strings.Contains(out, "diverged") {
+		t.Fatalf("unchanged fetch: %v, stderr %q", err, out)
+	}
+
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	if got := refs["refs/heads/main"]; got != y && got != z {
+		t.Fatalf("main = %s, want %s or %s", got, y, z)
+	}
+	for r := range refs {
+		if strings.HasPrefix(r, "refs/heads/main-") {
+			return
+		}
+	}
+	t.Fatalf("no conflict branch recorded: %v", refs)
+}
+
+// TestAnonymousSessionNoConflictBlock: a session without a persistent cache
+// (no named remote) must not report a divergence again on every invocation.
+func TestAnonymousSessionNoConflictBlock(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	w.pushCommit(a, "y")
+	w.pushCommit(b, "z")
+	w.syncBoth(a.folder, b.folder)
+
+	url := "syncfolder::" + a.folder
+	for i := range 2 {
+		stdout, stderr, err := w.gitSplit(w.root, "ls-remote", url)
+		if err != nil {
+			t.Fatalf("ls-remote %d: %v", i, err)
+		}
+		if strings.Contains(stderr, "diverged") {
+			t.Fatalf("ls-remote %d printed a conflict block:\n%s", i, stderr)
+		}
+		if !strings.Contains(stdout, "refs/heads/main-") {
+			t.Fatalf("ls-remote %d: no conflict branch:\n%s", i, stdout)
+		}
+	}
+}
+
+// TestConflictMessageTwoRefs: two refs diverged at once are each reported once
+// in every checkout, with the conflict branches and only the losing pushes.
+func TestConflictMessageTwoRefs(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.git(a.work, "branch", "feature", x)
+	w.git(a.work, "push", "origin", "feature")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	// Diverge main and feature at the same time.
+	w.pushCommit(a, "y")
+	w.git(a.work, "checkout", "feature")
+	w.commit(a, "fa")
+	w.git(a.work, "push", "origin", "feature")
+	w.git(a.work, "checkout", "main")
+
+	z := w.pushCommit(b, "z")
+	w.git(b.work, "checkout", "-b", "feature", "origin/feature")
+	w.commit(b, "fb")
+	fB := w.revParse(b.work, "HEAD")
+	w.git(b.work, "push", "origin", "feature")
+	w.git(b.work, "checkout", "main")
+	w.syncBoth(a.folder, b.folder)
+
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	idA := w.cfg(a, "remote.origin.syncfolderid")
+	idB := w.cfg(b, "remote.origin.syncfolderid")
+	mainWinner, featureWinner := a, a
+	if refs["refs/heads/main"] == z {
+		mainWinner = b
+	}
+	if refs["refs/heads/feature"] == fB {
+		featureWinner = b
+	}
+
+	_, outA, err := w.gitSplit(a.work, "fetch", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, outB, err := w.gitSplit(b.work, "fetch", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := w.machine("c")
+	if err := os.MkdirAll(filepath.Dir(c.work), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, outC, err := w.gitSplit(w.root, "clone", "syncfolder::"+b.folder, c.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each ref gets exactly one block per checkout.
+	outs := map[string]string{"a": outA, "b": outB, "clone": outC}
+	for name, out := range outs {
+		for _, ref := range []string{"main", "feature"} {
+			if n := strings.Count(out, ref+" diverged; the newest push wins"); n != 1 {
+				t.Errorf("%s: %d %s headers:\n%s", name, n, ref, out)
+			}
+		}
+	}
+	// Both pushing checkouts are marked for each of their own entries.
+	for _, out := range []string{outA, outB} {
+		if n := strings.Count(out, "(this checkout)"); n != 2 {
+			t.Errorf("%d checkout markers:\n%s", n, out)
+		}
+	}
+	if strings.Contains(outC, "(this checkout)") {
+		t.Errorf("clone marked an entry as its own:\n%s", outC)
+	}
+	// Only the loser of each ref is told which conflict branch holds its push.
+	byMachine := map[*machine]string{a: outA, b: outB}
+	for _, tc := range []struct {
+		ref    string
+		winner *machine
+	}{{"main", mainWinner}, {"feature", featureWinner}} {
+		loser, id := a, idA
+		if tc.winner == a {
+			loser, id = b, idB
+		}
+		want := "your push of " + tc.ref + " is now " + tc.ref + "-" + id
+		if !strings.Contains(byMachine[loser], want) {
+			t.Errorf("%s loser missing %q:\n%s", tc.ref, want, byMachine[loser])
+		}
+		for _, out := range []string{byMachine[tc.winner], outC} {
+			if strings.Contains(out, "your push of "+tc.ref+" ") {
+				t.Errorf("%s winner/clone got a your-push line:\n%s", tc.ref, out)
+			}
+		}
+	}
+	// A second fetch reports nothing anywhere.
+	for _, dir := range []string{a.work, b.work, c.work} {
+		if _, out, err := w.gitSplit(dir, "fetch", "origin"); err != nil || strings.Contains(out, "diverged") {
+			t.Fatalf("second fetch in %s: %v\n%s", dir, err, out)
+		}
 	}
 }
 

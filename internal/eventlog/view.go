@@ -19,6 +19,9 @@ type Entry struct {
 // RefView is one ref of the combined view; live[0] is the winner, shown as the ref.
 type RefView struct{ candidates, live []Entry }
 
+// Live returns the live entries, winner first.
+func (rv RefView) Live() []Entry { return rv.live }
+
 // View is the combined view of all logs: each ref, and the conflict names of
 // the live entries not shown.
 type View struct {

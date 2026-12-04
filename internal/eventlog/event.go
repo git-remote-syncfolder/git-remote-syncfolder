@@ -16,11 +16,12 @@ type Change struct {
 	Replaces   []string
 }
 
-// Event is one push: an event commit in a checkout's log.
+// Event is one push: an event commit in a checkout's log. Name is the
+// checkout's readable name, empty for events of older helper versions.
 type Event struct {
-	ID, Checkout string
-	Date         int64
-	Changes      []Change
+	ID, Checkout, Name string
+	Date               int64
+	Changes            []Change
 }
 
 // IsObject reports whether a value names an object, not a delete or a symbolic ref target.

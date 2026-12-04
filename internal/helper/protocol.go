@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
@@ -29,6 +30,7 @@ type helper struct {
 	c      *cache
 	st     *state
 	dryRun bool
+	quiet  bool // verbosity 0: no informational conflict block
 }
 
 // Run serves one remote-helper session on stdin and stdout, as Git starts it.
@@ -41,9 +43,12 @@ func Run(remote, url string) error {
 	return h.serve(bufio.NewReader(os.Stdin), bufio.NewWriter(os.Stdout))
 }
 
+// stderr is where warnings and the conflict block go; tests may replace it.
+var stderr io.Writer = os.Stderr
+
 // warn prints a warning on stderr.
 func warn(format string, a ...any) {
-	fmt.Fprintf(os.Stderr, "git-remote-syncfolder: "+format+"\n", a...)
+	fmt.Fprintf(stderr, "git-remote-syncfolder: "+format+"\n", a...)
 }
 
 // newHelper prepares a session; a named remote gets a checkout ID on first use.
@@ -104,8 +109,28 @@ func (h *helper) refresh() (err error) {
 			return err
 		}
 	}
+	h.c.quiet = h.quiet
 	h.st, err = h.c.refresh()
 	return err
+}
+
+// name returns the readable checkout name: hostname and the working tree's
+// absolute path, or the git dir for a bare repository.
+func (h *helper) name() string {
+	dir := h.gitDir
+	if top, err := git.Working.Run("rev-parse", "--show-toplevel"); err == nil {
+		dir = top
+	}
+	host, _ := os.Hostname()
+	return checkoutName(host, dir)
+}
+
+// checkoutName joins the hostname and path; without a hostname it is just the path.
+func checkoutName(host, dir string) string {
+	if host == "" {
+		return dir
+	}
+	return host + ":" + dir
 }
 
 // format returns the folder's object format, else the working repo's.
@@ -171,6 +196,11 @@ func (h *helper) option(arg string) string {
 		return "ok"
 	case "object-format":
 		return "ok"
+	case "verbosity":
+		if n, err := strconv.Atoi(value); err == nil {
+			h.quiet = n == 0
+			return "ok"
+		}
 	}
 	return "unsupported"
 }
