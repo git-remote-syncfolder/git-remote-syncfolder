@@ -54,7 +54,7 @@ func TestViewSingleAndReplaced(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/main c1 replaces\nrefs/heads/old c1 replaces\n"),
 		ev(t, "e2", "A", 2, "refs/heads/main c2 replaces e1\nrefs/heads/old - replaces e1\n"),
-	}, "A", graph)
+	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/main": "c2"})
 	if n := len(v.Refs["refs/heads/main"].candidates); n != 1 {
 		t.Fatalf("%d candidates", n)
@@ -65,35 +65,32 @@ func TestViewHidesContainedEntries(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 2, "refs/heads/main c1 replaces\n"),
 		ev(t, "f1", "B", 1, "refs/heads/main c2 replaces\n"),
-	}, "A", graph)
+	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/main": "c2"})
 }
 
-func TestViewConflictShowsOwnEntry(t *testing.T) {
+func TestViewConflictShowsNewestAsWinner(t *testing.T) {
 	events := []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main c2 replaces\n"),
 		ev(t, "f1", "B", 2, "refs/heads/main d2 replaces\n"),
 	}
-	checkView(t, Combine(events, "A", graph), map[string]string{"refs/heads/main": "c2", "refs/heads/main-B": "d2"})
-	checkView(t, Combine(events, "B", graph), map[string]string{"refs/heads/main": "d2", "refs/heads/main-A": "c2"})
+	// B is newest and wins; A's entry is the conflict name, its own ID too.
+	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "d2", "refs/heads/main-A": "c2"})
 }
 
-func TestViewConflictWithoutOwnEntryShowsNewest(t *testing.T) {
+func TestViewConflictTieBreaksByCheckout(t *testing.T) {
 	events := []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main c2 replaces\n"),
-		ev(t, "f1", "B", 2, "refs/heads/main d2 replaces\n"),
+		ev(t, "f1", "B", 1, "refs/heads/main d2 replaces\n"),
 	}
-	checkView(t, Combine(events, "C", graph), map[string]string{"refs/heads/main": "d2", "refs/heads/main-A": "c2"})
-	events[1].Date = 1
-	checkView(t, Combine(events, "C", graph), map[string]string{"refs/heads/main": "c2", "refs/heads/main-B": "d2"})
-	checkView(t, Combine(events, "", graph), map[string]string{"refs/heads/main": "c2", "refs/heads/main-B": "d2"})
+	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "c2", "refs/heads/main-B": "d2"})
 }
 
 func TestViewNeverHidesRewrite(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/main c1 rewrite replaces\n"),
 		ev(t, "f1", "B", 2, "refs/heads/main c2 replaces\n"),
-	}, "B", graph)
+	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/main": "c2", "refs/heads/main-A": "c1"})
 }
 
@@ -102,9 +99,9 @@ func TestViewSameValueCountsOnce(t *testing.T) {
 		ev(t, "e1", "A", 1, "refs/heads/main c2 replaces\n"),
 		ev(t, "f1", "B", 2, "refs/heads/main c2 replaces\n"),
 	}
-	checkView(t, Combine(events, "A", graph), map[string]string{"refs/heads/main": "c2"})
+	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "c2"})
 	events = append(events, ev(t, "g1", "C", 3, "refs/heads/main d2 replaces\n"))
-	checkView(t, Combine(events, "A", graph), map[string]string{"refs/heads/main": "c2", "refs/heads/main-C": "d2"})
+	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "d2", "refs/heads/main-A": "c2", "refs/heads/main-B": "c2"})
 }
 
 func TestViewUpdateBeatsConcurrentDelete(t *testing.T) {
@@ -112,24 +109,24 @@ func TestViewUpdateBeatsConcurrentDelete(t *testing.T) {
 		ev(t, "e1", "A", 1, "refs/heads/main c1 replaces\n"),
 		ev(t, "e2", "A", 2, "refs/heads/main - replaces e1\n"),
 	}
-	checkView(t, Combine(events, "A", graph), map[string]string{})
+	checkView(t, Combine(events, graph), map[string]string{})
 	events = append(events, ev(t, "f1", "B", 1, "refs/heads/main c1 replaces\n"))
-	checkView(t, Combine(events, "A", graph), map[string]string{"refs/heads/main": "c1"})
+	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "c1"})
 }
 
 func TestViewPeelsTagsOnly(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/tags/v t1 replaces\nrefs/tags/w tr replaces\n"),
 		ev(t, "f1", "B", 2, "refs/tags/v t2 replaces\nrefs/tags/w c1 replaces\n"),
-	}, "A", graph)
-	checkView(t, v, map[string]string{"refs/tags/v": "t2", "refs/tags/w": "tr", "refs/tags/w-B": "c1"})
+	}, graph)
+	checkView(t, v, map[string]string{"refs/tags/v": "t2", "refs/tags/w": "c1", "refs/tags/w-A": "tr"})
 }
 
 func TestViewHeadHasNoConflictNames(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "HEAD refs/heads/main replaces\n"),
 		ev(t, "f1", "B", 2, "HEAD refs/heads/dev replaces\n"),
-	}, "", graph)
+	}, graph)
 	checkView(t, v, map[string]string{"HEAD": "refs/heads/dev"})
 }
 
@@ -139,21 +136,35 @@ func TestReplaces(t *testing.T) {
 		ev(t, "f1", "B", 1, "refs/heads/main c1 replaces\n"), // hidden
 		ev(t, "g1", "C", 1, "refs/heads/main d2 replaces\n"), // live, contained by m
 		ev(t, "h1", "D", 1, "refs/heads/main x2 replaces\n"), // live, not contained by m
-	}, "A", graph).Refs["refs/heads/main"]
+	}, graph).Refs["refs/heads/main"]
 	for value, want := range map[string][]string{"m": {"e1", "f1", "g1"}, "-": {"e1", "f1"}, "c3": {"e1", "f1"}} {
-		got := rv.Replaces(value, graph)
+		got := rv.Replaces(value, "", graph)
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			t.Errorf("replaces(%s) = %v, want %v", value, got, want)
 		}
 	}
-	if got := (RefView{}).Replaces("c1", graph); got != nil {
+	if got := (RefView{}).Replaces("c1", "", graph); got != nil {
 		t.Errorf("replaces on absent ref = %v", got)
 	}
 }
 
+func TestReplacesAlwaysReplacesOwnEntry(t *testing.T) {
+	rv := Combine([]Event{
+		ev(t, "e1", "A", 2, "refs/heads/main c2 replaces\n"), // winner
+		ev(t, "f1", "B", 1, "refs/heads/main d2 replaces\n"), // own, divergent
+	}, graph).Refs["refs/heads/main"]
+	// c3 contains the winner c2 but not the own entry d2 (a rebase): the own
+	// entry is still replaced.
+	got := rv.Replaces("c3", "B", graph)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"e1", "f1"}) {
+		t.Errorf("replaces(c3, B) = %v, want [e1 f1]", got)
+	}
+}
+
 func TestRewrite(t *testing.T) {
-	rv := Combine([]Event{ev(t, "e1", "A", 1, "refs/heads/main c2 replaces\nrefs/tags/v t2 replaces\n")}, "A", graph).Refs
+	rv := Combine([]Event{ev(t, "e1", "A", 1, "refs/heads/main c2 replaces\nrefs/tags/v t2 replaces\n")}, graph).Refs
 	for _, tc := range []struct {
 		ref, value string
 		want       bool

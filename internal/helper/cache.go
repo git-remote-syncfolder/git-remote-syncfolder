@@ -153,7 +153,7 @@ func (c *cache) refresh() (*state, error) {
 	for _, evs := range logs {
 		st.events = append(st.events, evs...)
 	}
-	st.view = eventlog.Combine(st.events, c.self, git.NewAncestry(c.Repo))
+	st.view = eventlog.Combine(st.events, git.NewAncestry(c.Repo))
 	return st, c.writeView(st.view)
 }
 

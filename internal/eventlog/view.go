@@ -16,7 +16,7 @@ type Entry struct {
 	Change
 }
 
-// RefView is one ref of the combined view; live[0] is the shown entry.
+// RefView is one ref of the combined view; live[0] is the winner, shown as the ref.
 type RefView struct{ candidates, live []Entry }
 
 // View is the combined view of all logs: each ref, and the conflict names of
@@ -34,8 +34,9 @@ func isAncestor(a Ancestry, x, y string) bool {
 // contains reports whether value x includes value y.
 func contains(a Ancestry, x, y string) bool { return x == y || isAncestor(a, y, x) }
 
-// Combine computes the view of the events of all logs; self is this checkout's ID.
-func Combine(events []Event, self string, a Ancestry) View {
+// Combine computes the view of the events of all logs; every checkout agrees
+// on it: the newest live entry wins, ties broken by checkout ID.
+func Combine(events []Event, a Ancestry) View {
 	type key struct{ event, ref string }
 	replaced := map[key]bool{}
 	for _, ev := range events {
@@ -55,12 +56,6 @@ func Combine(events []Event, self string, a Ancestry) View {
 			}
 		}
 	}
-	isSelf := func(e Entry) int {
-		if e.Checkout == self {
-			return 0
-		}
-		return 1
-	}
 	for ref, rv := range v.Refs {
 		for _, c := range rv.candidates {
 			if c.Rewrite || !slices.ContainsFunc(rv.candidates, func(d Entry) bool {
@@ -70,7 +65,7 @@ func Combine(events []Event, self string, a Ancestry) View {
 			}
 		}
 		slices.SortFunc(rv.live, func(x, y Entry) int {
-			return cmp.Or(cmp.Compare(isSelf(x), isSelf(y)), cmp.Compare(y.Date, x.Date), strings.Compare(x.Checkout, y.Checkout))
+			return cmp.Or(cmp.Compare(y.Date, x.Date), strings.Compare(x.Checkout, y.Checkout))
 		})
 		for _, e := range rv.live[1:] {
 			if e.Value != rv.live[0].Value && strings.HasPrefix(ref, "refs/") {
@@ -101,11 +96,12 @@ func (rv RefView) Rewrite(value string, a Ancestry) bool {
 }
 
 // Replaces returns the events whose entries a push of value replaces: every
-// candidate except the other live entries value does not contain.
-func (rv RefView) Replaces(value string, a Ancestry) []string {
+// candidate except the other live entries value does not contain, and always
+// the pushing checkout's own entries, which it has seen.
+func (rv RefView) Replaces(value, self string, a Ancestry) []string {
 	var ids []string
 	for _, c := range rv.candidates {
-		kept := slices.ContainsFunc(rv.live[1:], func(l Entry) bool { return l.ID == c.ID }) && !contains(a, value, c.Value)
+		kept := c.Checkout != self && slices.ContainsFunc(rv.live[1:], func(l Entry) bool { return l.ID == c.ID }) && !contains(a, value, c.Value)
 		if !kept {
 			ids = append(ids, c.ID)
 		}

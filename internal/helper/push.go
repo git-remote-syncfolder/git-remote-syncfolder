@@ -99,7 +99,7 @@ func (h *helper) apply(specs []pushSpec) error {
 		}
 		rv := v.Refs[s.dst]
 		ch.Rewrite = rv.Rewrite(ch.Value, anc)
-		ch.Replaces = append(ch.Replaces, rv.Replaces(ch.Value, anc)...)
+		ch.Replaces = append(ch.Replaces, rv.Replaces(ch.Value, h.self, anc)...)
 	}
 	if h.dryRun {
 		return nil
@@ -167,7 +167,7 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, anc
 	if ev.ID, err = g.Pipe(eventlog.Format(ev.Changes), args...); err != nil {
 		return err
 	}
-	post := eventlog.Combine(append(slices.Clip(h.st.events), ev), h.self, anc)
+	post := eventlog.Combine(append(slices.Clip(h.st.events), ev), anc)
 	want := post.Values()
 	for name := range post.Names {
 		delete(want, name)

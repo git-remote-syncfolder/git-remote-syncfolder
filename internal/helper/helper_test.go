@@ -78,7 +78,10 @@ func list(t *testing.T, h *helper) map[string]string {
 	}
 	m := map[string]string{}
 	for line := range strings.Lines(b.String()) {
-		if v, ref, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, ":") {
+			continue
+		}
+		if v, ref, ok := strings.Cut(line, " "); ok {
 			m[ref] = v
 		}
 	}
@@ -174,14 +177,24 @@ func TestConcurrentPushesConflict(t *testing.T) {
 	hb.close()
 
 	idA, idB := a.id(), b.id()
-	expectRefs(t, a.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x, "refs/heads/main-" + idB: y})
-	expectRefs(t, b.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y, "refs/heads/main-" + idA: x})
+	va, vb := a.list(), b.list()
+	// Both checkouts agree on the winner; the loser's commit is the conflict
+	// branch named after its own checkout ID.
+	winner, loser, loserID := x, y, idB
+	if va["refs/heads/main"] != x {
+		winner, loser, loserID = y, x, idA
+	}
+	want := map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": winner, "refs/heads/main-" + loserID: loser}
+	expectRefs(t, va, want)
+	expectRefs(t, vb, want)
 
-	if err := b.push(pushSpec{"refs/heads/main", "refs/heads/main-" + idA}); err == nil || !strings.Contains(err.Error(), "merge it into refs/heads/main") {
+	// A conflict branch accepts only deletes.
+	if err := b.push(pushSpec{"refs/heads/main", "refs/heads/main-" + loserID}); err == nil || !strings.Contains(err.Error(), "merge it into refs/heads/main") {
 		t.Fatalf("push to conflict name: %v", err)
 	}
-	b.mustPush(pushSpec{"", "refs/heads/main-" + idA})
-	expectRefs(t, a.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y})
+	// The loser deletes its own conflict branch, converging on the winner.
+	b.mustPush(pushSpec{"", "refs/heads/main-" + loserID})
+	expectRefs(t, a.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": winner})
 }
 
 func TestPresenceCheckKeepsEarlierState(t *testing.T) {
@@ -281,7 +294,14 @@ func TestCopiedCheckoutTakesNewID(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(a2.dir, ".git", "syncfolder", id)); !os.IsNotExist(err) {
 		t.Fatalf("old cache kept: %v", err)
 	}
-	expectRefs(t, a2.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": z, "refs/heads/main-" + id: y, "refs/heads/feature": z})
+	// Both commits survive: the newest is main, the loser's commit is a
+	// conflict branch named after its checkout ID.
+	refs := a2.list()
+	if refs["refs/heads/main"] == z {
+		expectRefs(t, refs, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": z, "refs/heads/main-" + id: y, "refs/heads/feature": z})
+	} else {
+		expectRefs(t, refs, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y, "refs/heads/main-" + newID: z, "refs/heads/feature": z})
+	}
 }
 
 // copyTree copies a directory tree, keeping files that already exist.

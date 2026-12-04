@@ -137,7 +137,7 @@ func (h *helper) serve(in *bufio.Reader, out *bufio.Writer) error {
 		}
 		switch cmd, arg, _ := strings.Cut(line, " "); cmd {
 		case "capabilities":
-			fmt.Fprint(out, "connect\npush\noption\n\n")
+			fmt.Fprint(out, "connect\npush\noption\nobject-format\n\n")
 		case "option":
 			fmt.Fprintln(out, h.option(arg))
 		case "connect":
@@ -169,6 +169,8 @@ func (h *helper) option(arg string) string {
 		return "ok"
 	case "atomic":
 		return "ok"
+	case "object-format":
+		return "ok"
 	}
 	return "unsupported"
 }
@@ -198,6 +200,9 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 func (h *helper) list(out io.Writer) error {
 	if err := h.refresh(); err != nil {
 		return err
+	}
+	if format := h.format(); format != "" {
+		fmt.Fprintf(out, ":object-format %s\n", format)
 	}
 	values := h.st.view.Values()
 	for _, ref := range slices.Sorted(maps.Keys(values)) {

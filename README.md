@@ -12,7 +12,7 @@ In a synced folder, an ordinary bare repository usually works, but the following
 - **Half-synced files:** a branch can point to commits that have not arrived yet, and Git fails with missing-object
   errors until they do.
 
-The helper does not depend on how the sync tool handles conflicting copies: every checkout writes only its own files, so no copy is ever made, and a diverged push always appears as a branch with the checkout ID appended. It also uses a checkout's state only once all its objects have arrived, so no branch points at missing objects.
+The helper does not depend on how the sync tool handles conflicting copies: every checkout writes only its own files, so no copy is ever made, and when pushes diverge, the newest keeps the branch name and the others appear as `<branch>-<checkout ID>`. It also uses a checkout's state only once all its objects have arrived, so no branch points at missing objects.
 
 ## How it works
 

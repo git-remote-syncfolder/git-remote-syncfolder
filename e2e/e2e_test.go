@@ -394,6 +394,20 @@ func mainFamily(refs map[string]string) map[string]string {
 	return m
 }
 
+// conflictParts pushes y from a and z from b concurrently, syncs and fetches,
+// then resolves which checkout won (its commit is now main) and which lost.
+func conflictParts(w *world, a, b *machine, y, z string) (winner, loser *machine, winnerCommit, loserCommit, loserID string) {
+	w.syncBoth(a.folder, b.folder)
+	w.git(a.work, "fetch", "origin")
+	w.git(b.work, "fetch", "origin")
+	idA := w.cfg(a, "remote.origin.syncfolderid")
+	idB := w.cfg(b, "remote.origin.syncfolderid")
+	if w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"] == z {
+		return b, a, z, y, idA
+	}
+	return a, b, y, z, idB
+}
+
 func assertNoConflictFiles(t *testing.T, root string) {
 	t.Helper()
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -495,39 +509,106 @@ func testConcurrentPushConflict(t *testing.T, w *world, format objFormat) {
 	y := w.pushCommit(a, "y")
 	z := w.pushCommit(b, "z")
 
-	w.syncBoth(a.folder, b.folder)
+	winner, loser, winnerCommit, loserCommit, loserID := conflictParts(w, a, b, y, z)
+
+	// Both checkouts agree: the newest push is main, the loser's commit is a
+	// conflict branch named after its checkout ID.
+	if got := w.revParse(a.work, "origin/main"); got != winnerCommit {
+		t.Fatalf("a origin/main = %s, want winner %s", got, winnerCommit)
+	}
+	if got := w.revParse(a.work, "origin/main-"+loserID); got != loserCommit {
+		t.Fatalf("a origin/main-%s = %s, want %s", loserID, got, loserCommit)
+	}
+	if got := w.revParse(b.work, "origin/main"); got != winnerCommit {
+		t.Fatalf("b origin/main = %s, want winner %s", got, winnerCommit)
+	}
+	if got := w.revParse(b.work, "origin/main-"+loserID); got != loserCommit {
+		t.Fatalf("b origin/main-%s = %s, want %s", loserID, got, loserCommit)
+	}
+
+	// The loser's plain push does not fast-forward and is rejected by Git.
+	if out, err := w.run(loser.work, "git", "push", "origin", "main"); err == nil {
+		t.Fatalf("loser non-fast-forward push succeeded: %s", out)
+	}
+
+	// The loser merges the winner and pushes; both checkouts converge to the merge.
+	w.git(loser.work, "merge", "origin/main", "-m", "merge conflict")
+	m := w.revParse(loser.work, "HEAD")
+	w.git(loser.work, "push", "origin", "main")
+	w.sync(loser.folder, winner.folder)
 	w.git(a.work, "fetch", "origin")
 	w.git(b.work, "fetch", "origin")
 
-	if got := w.revParse(a.work, "origin/main"); got != y {
-		t.Fatalf("a origin/main = %s, want %s", got, y)
+	if got := w.revParse(a.work, "origin/main"); got != m {
+		t.Fatalf("a origin/main = %s, want merged %s", got, m)
 	}
-	if got := w.revParse(a.work, "origin/main-"+idB); got != z {
-		t.Fatalf("a origin/main-%s = %s, want %s", idB, got, z)
-	}
-	if got := w.revParse(b.work, "origin/main"); got != z {
-		t.Fatalf("b origin/main = %s, want %s", got, z)
-	}
-	if got := w.revParse(b.work, "origin/main-"+idA); got != y {
-		t.Fatalf("b origin/main-%s = %s, want %s", idA, got, y)
-	}
-
-	// Resolve by merging the conflict branch into main on a, then push.
-	w.git(a.work, "merge", "origin/main-"+idB, "-m", "merge conflict")
-	m := w.revParse(a.work, "HEAD")
-	w.git(a.work, "push", "origin", "main")
-	w.sync(a.folder, b.folder)
-	w.git(b.work, "fetch", "origin")
-
 	if got := w.revParse(b.work, "origin/main"); got != m {
 		t.Fatalf("b origin/main = %s, want merged %s", got, m)
 	}
 	w.git(b.work, "merge-base", "--is-ancestor", y, "origin/main")
 	w.git(b.work, "merge-base", "--is-ancestor", z, "origin/main")
 	assertNoConflict(t, w.lsRemote("", "syncfolder::"+b.folder))
-	if out := w.git(b.work, "branch", "-r"); strings.Contains(out, "origin/main-"+idA) {
+	if out := w.git(b.work, "branch", "-r"); strings.Contains(out, "origin/main-"+idA) || strings.Contains(out, "origin/main-"+idB) {
 		t.Fatalf("stale conflict branch not pruned: %s", out)
 	}
+}
+
+func TestLoserRebaseConverges(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	y := w.pushCommit(a, "y")
+	z := w.pushCommit(b, "z")
+	winner, loser, _, _, _ := conflictParts(w, a, b, y, z)
+
+	// The loser rebases its commit onto the winner and pushes; the rebased
+	// commit contains the winner but not its own old commit, which must not
+	// linger as a conflict branch.
+	w.git(loser.work, "rebase", "origin/main")
+	rebased := w.revParse(loser.work, "HEAD")
+	w.git(loser.work, "push", "origin", "main")
+	w.sync(loser.folder, winner.folder)
+	w.git(a.work, "fetch", "origin")
+	w.git(b.work, "fetch", "origin")
+
+	if got := w.revParse(a.work, "origin/main"); got != rebased {
+		t.Fatalf("a origin/main = %s, want rebased %s", got, rebased)
+	}
+	if got := w.revParse(b.work, "origin/main"); got != rebased {
+		t.Fatalf("b origin/main = %s, want rebased %s", got, rebased)
+	}
+	assertNoConflict(t, w.lsRemote("", "syncfolder::"+a.folder))
+}
+
+func TestLoserForcePushDropsOwnEntry(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	y := w.pushCommit(a, "y")
+	z := w.pushCommit(b, "z")
+	winner, loser, _, _, loserID := conflictParts(w, a, b, y, z)
+
+	// The loser force-pushes a commit containing neither value; its own old
+	// entry must not linger as a conflict branch.
+	w.git(loser.work, "reset", "--hard", x)
+	w.commit(loser, "w")
+	w.git(loser.work, "push", "origin", "main", "--force")
+	w.sync(loser.folder, winner.folder)
+	w.git(a.work, "fetch", "origin")
+	w.git(b.work, "fetch", "origin")
+
+	if refs := w.lsRemote("", "syncfolder::"+a.folder); refs["refs/heads/main-"+loserID] != "" {
+		t.Fatalf("loser's own entry lingered: %v", refs)
+	}
+	assertNoConflict(t, w.lsRemote("", "syncfolder::"+a.folder))
 }
 
 func TestConflictDeterminism(t *testing.T) {
@@ -579,19 +660,17 @@ func TestDeleteConflictBranch(t *testing.T) {
 	w.sync(a.folder, b.folder)
 	b.clone(w)
 
-	idB := w.cfg(b, "remote.origin.syncfolderid")
 	y := w.pushCommit(a, "y")
-	w.pushCommit(b, "z")
-	w.syncBoth(a.folder, b.folder)
-	w.git(a.work, "fetch", "origin")
+	z := w.pushCommit(b, "z")
+	winner, loser, winnerCommit, _, loserID := conflictParts(w, a, b, y, z)
 
-	w.git(a.work, "push", "origin", ":main-"+idB)
-	w.sync(a.folder, b.folder)
-	w.git(b.work, "fetch", "origin")
+	// The loser deletes its own conflict branch, converging on the winner.
+	w.git(loser.work, "push", "origin", ":main-"+loserID)
+	w.sync(loser.folder, winner.folder)
 
-	refs := w.lsRemote("", "syncfolder::"+b.folder)
-	if refs["refs/heads/main"] != y {
-		t.Fatalf("main = %s, want %s", refs["refs/heads/main"], y)
+	refs := w.lsRemote("", "syncfolder::"+winner.folder)
+	if refs["refs/heads/main"] != winnerCommit {
+		t.Fatalf("main = %s, want %s", refs["refs/heads/main"], winnerCommit)
 	}
 	assertNoConflict(t, refs)
 }
@@ -604,18 +683,16 @@ func TestPushToConflictRejected(t *testing.T) {
 	w.sync(a.folder, b.folder)
 	b.clone(w)
 
-	idB := w.cfg(b, "remote.origin.syncfolderid")
-	w.pushCommit(a, "y")
+	y := w.pushCommit(a, "y")
 	z := w.pushCommit(b, "z")
-	w.syncBoth(a.folder, b.folder)
-	w.git(a.work, "fetch", "origin")
+	_, _, _, loserCommit, loserID := conflictParts(w, a, b, y, z)
 
 	h := w.commit(a, "evil")
-	if out, err := w.run(a.work, "git", "push", "origin", h+":refs/heads/main-"+idB); err == nil {
+	if out, err := w.run(a.work, "git", "push", "origin", h+":refs/heads/main-"+loserID); err == nil {
 		t.Fatalf("push to conflict name succeeded: %s", out)
 	}
-	if got := w.lsRemote(a.work, "origin")["refs/heads/main-"+idB]; got != z {
-		t.Fatalf("conflict branch = %s, want %s", got, z)
+	if got := w.lsRemote(a.work, "origin")["refs/heads/main-"+loserID]; got != loserCommit {
+		t.Fatalf("conflict branch = %s, want %s", got, loserCommit)
 	}
 }
 
@@ -683,17 +760,22 @@ func TestRewriteForcePush(t *testing.T) {
 	w.git(a.work, "fetch", "origin")
 	w.git(b.work, "fetch", "origin")
 
-	if got := w.revParse(a.work, "origin/main"); got != x {
-		t.Fatalf("a origin/main = %s, want reset %s", got, x)
+	// Both checkouts agree on the winner; neither commit is lost.
+	winner, loser, loserID := x, z, idB
+	if w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"] == z {
+		winner, loser, loserID = z, x, idA
 	}
-	if got := w.revParse(a.work, "origin/main-"+idB); got != z {
-		t.Fatalf("a origin/main-%s = %s, want %s", idB, got, z)
+	if got := w.revParse(a.work, "origin/main"); got != winner {
+		t.Fatalf("a origin/main = %s, want winner %s", got, winner)
 	}
-	if got := w.revParse(b.work, "origin/main"); got != z {
-		t.Fatalf("b origin/main = %s, want %s", got, z)
+	if got := w.revParse(a.work, "origin/main-"+loserID); got != loser {
+		t.Fatalf("a origin/main-%s = %s, want %s", loserID, got, loser)
 	}
-	if got := w.revParse(b.work, "origin/main-"+idA); got != x {
-		t.Fatalf("b origin/main-%s = %s, want reset %s (must not be lost)", idA, got, x)
+	if got := w.revParse(b.work, "origin/main"); got != winner {
+		t.Fatalf("b origin/main = %s, want winner %s", got, winner)
+	}
+	if got := w.revParse(b.work, "origin/main-"+loserID); got != loser {
+		t.Fatalf("b origin/main-%s = %s, want %s", loserID, got, loser)
 	}
 }
 
