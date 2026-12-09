@@ -109,6 +109,22 @@ in {
 
 Activate it with `home-manager switch --flake .`.
 
+## Recovery
+
+Without the helper, you can still copy your data out of the folder. This is read-only: never push
+to these repositories directly.
+
+Each `<checkout ID>.git` holds the branches and tags of that checkout's last push. Show each last
+push, with its date and author `<hostname>:<path> <checkout ID>`:
+
+    for r in ~/sync/project/*.git; do
+      git -C "$r" log -1 refs/syncfolder/log
+    done
+
+Clone the one you want (`--no-local` makes the clone independent of the folder):
+
+    git clone --no-local ~/sync/project/<checkout ID>.git ~/checkouts/restored
+
 ## Contributing
 
 Questions, bug reports, improvement proposals and ideas are welcome! Please open an
