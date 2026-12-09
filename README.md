@@ -133,8 +133,9 @@ Clone the one you want (`--no-local` makes the clone independent of the folder):
 ## Contributing
 
 Questions, bug reports, improvement proposals and ideas are welcome! Please open an
-[issue](https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder/-/issues).
-Merge requests are currently not accepted.
+issue on [GitLab](https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder/-/issues)
+or [GitHub](https://github.com/git-remote-syncfolder/git-remote-syncfolder/issues).
+Merge and pull requests are currently not accepted.
 
 ## License
 
