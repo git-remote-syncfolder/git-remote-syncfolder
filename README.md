@@ -31,6 +31,11 @@ Create the remote from an existing repository. The first push creates the folder
     git remote add origin syncfolder::~/sync/project
     git push -u origin main
 
+To create a fresh repository, first do the following:
+
+    git init -b main ~/checkouts/project && cd ~/checkouts/project
+    git commit --allow-empty -m "Initial commit"
+
 Clone it on another machine, once the folder has synced:
 
     git clone syncfolder::~/sync/project
