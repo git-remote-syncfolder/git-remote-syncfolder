@@ -16,7 +16,7 @@ func main() {
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "--status" {
 		if len(os.Args) != 3 {
-			fmt.Fprintln(os.Stderr, "usage: git-remote-syncfolder --status <remote>")
+			fmt.Fprintln(os.Stderr, "usage: git-remote-syncfolder --status {remote}")
 			os.Exit(1)
 		}
 		if err := helper.Status(os.Args[2]); err != nil {
@@ -25,7 +25,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: git-remote-syncfolder <remote> <path>; Git runs it for syncfolder::<path> URLs")
+		fmt.Fprintln(os.Stderr, "usage: git-remote-syncfolder {remote} {path}; Git runs it for syncfolder::{path} URLs")
 		os.Exit(1)
 	}
 	if err := helper.Run(os.Args[1], os.Args[2]); err != nil {

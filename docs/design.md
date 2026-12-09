@@ -10,13 +10,13 @@ The helper reads all checkouts' files and combines them into one remote.
 
 ```
 README.txt
-git-remote-syncfolder-marker-v2-<format>   object format: sha1 or sha256
+git-remote-syncfolder-marker-v2-{format}   object format: sha1 or sha256
 objects/pack/                              shared objects
-<checkout ID>.git/                         one bare repo per checkout
+{checkout ID}.git/                         one bare repo per checkout
 ```
 
 - A checkout ID is 32 random hex characters.
-  It is stored in the local `remote.<name>.syncfolderid` config.
+  It is stored in the local `remote.{name}.syncfolderid` config.
 - Objects go into new pack files.
   A pack's name is its content hash, so packs never conflict.
 - Each checkout repo uses the shared objects via `alternates`.
@@ -27,7 +27,7 @@ objects/pack/                              shared objects
 - Each push adds one commit to it.
 - The commit lists the pushed refs and their new values.
 - It also records the push date and the checkout's readable name
-  (`<hostname>:<path>`).
+  (`{hostname}:{path}`).
 - The plain branches in a checkout repo are only a snapshot for recovery.
   The helper does not read them.
 
@@ -52,7 +52,7 @@ All checkouts compute the same view from the same logs.
    If there is one, it is the ref.
 5. If there are several, the pushes diverged.
    The newest push keeps the name.
-   Each other one appears as `<ref>-<checkout ID>`.
+   Each other one appears as `{ref}-{checkout ID}`.
 
 "Newest" is the push date, not the commit date.
 Ties go by checkout ID, then by push ID.
@@ -69,7 +69,7 @@ Other diverged entries that it does not contain stay live.
 So a push never silently discards someone else's work.
 
 A delete is a push without a value.
-Deleting `<ref>-<checkout ID>` replaces only that entry.
+Deleting `{ref}-{checkout ID}` replaces only that entry.
 Pushing a commit to such a conflict name is rejected; merge it instead.
 
 ## Name clashes
@@ -79,13 +79,13 @@ Examples: `feature` and `feature/x`, or `Topic` and `topic` on macOS.
 A central server rejects the second push; we only see it afterwards.
 
 - The older push loses.
-- It gets `-<checkout ID>` on its first name part: `feature-<id>/x`.
+- It gets `-{checkout ID}` on its first name part: `feature-{checkout ID}/x`.
 - If even that clashes, it is not shown.
 - Each rename or drop is reported as a warning.
 
 ## Local cache
 
-Each checkout has a private bare repo in `.git/syncfolder/<checkout ID>/`.
+Each checkout has a private bare repo in `.git/syncfolder/{checkout ID}/`.
 It holds the last complete log of each checkout and the combined view.
 Git fetches from it, not from the folder.
 If a ref can't be stored there, only that ref is skipped, with a warning.

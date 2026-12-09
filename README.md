@@ -17,7 +17,7 @@ happen:
 
 The helper does not depend on how the sync tool handles conflicting copies: every checkout writes
 only its own files, so no copy is ever made, and when pushes diverge, the newest keeps the branch
-name and the others appear as `<branch>-<checkout ID>`. It also uses a checkout's state only once
+name and the others appear as `{branch}-{checkout ID}`. It also uses a checkout's state only once
 all its objects have arrived, so no branch points at missing objects.
 
 For more details, see [Design](docs/design.md).
@@ -119,8 +119,8 @@ Activate it with `home-manager switch --flake .`.
 Without the helper, you can still copy your data out of the folder. This is read-only: never push
 to these repositories directly.
 
-Each `<checkout ID>.git` holds the branches and tags of that checkout's last push. Show each last
-push, with its date and author `<hostname>:<path> <checkout ID>`:
+Each `{checkout ID}.git` holds the branches and tags of that checkout's last push. Show each last
+push, with its date and author `{hostname}:{path} {checkout ID}`:
 
     for r in ~/sync/project/*.git; do
       git -C "$r" log -1 refs/syncfolder/log
@@ -128,7 +128,7 @@ push, with its date and author `<hostname>:<path> <checkout ID>`:
 
 Clone the one you want (`--no-local` makes the clone independent of the folder):
 
-    git clone --no-local ~/sync/project/<checkout ID>.git ~/checkouts/restored
+    git clone --no-local ~/sync/project/{checkout ID}.git ~/checkouts/restored
 
 ## Contributing
 

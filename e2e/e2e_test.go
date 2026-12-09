@@ -1894,7 +1894,7 @@ func TestStatus(t *testing.T) {
 
 	// The remote name is required.
 	if out, err := w.run(a.work, "git-remote-syncfolder", "--status"); err == nil ||
-		!strings.Contains(out, "usage: git-remote-syncfolder --status <remote>") {
+		!strings.Contains(out, "usage: git-remote-syncfolder --status {remote}") {
 		t.Fatalf("--status without a remote: %v, %s", err, out)
 	}
 
