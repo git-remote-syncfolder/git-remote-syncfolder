@@ -86,6 +86,12 @@ in {
 
 Activate it with `home-manager switch --flake .`.
 
+## Contributing
+
+Questions, bug reports, improvement proposals and ideas are welcome! Please open an
+[issue](https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder/-/issues).
+Merge requests are currently not accepted.
+
 ## License
 
 [MIT](LICENSE) © 2026 Matthias Toggweiler
