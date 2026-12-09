@@ -1,0 +1,97 @@
+# Design
+
+## Idea
+
+Each checkout writes only its own files in the synced folder.
+So the sync tool never has two versions of one file.
+The helper reads all checkouts' files and combines them into one remote.
+
+## Folder layout
+
+```
+README.txt
+git-remote-syncfolder-marker-v1-<format>   object format: sha1 or sha256
+objects/pack/                              shared objects
+<checkout ID>.git/                         one bare repo per checkout
+```
+
+- A checkout ID is 32 random hex characters.
+  It is stored in the local `remote.<name>.syncfolderid` config.
+- Objects go into new pack files.
+  A pack's name is its content hash, so packs never conflict.
+- Each checkout repo uses the shared objects via `alternates`.
+
+## Push records
+
+- A checkout repo holds a log: the ref `refs/syncfolder/log`.
+- Each push adds one commit to it.
+- The commit lists the pushed refs and their new values.
+- It also records the push date and the checkout's readable name
+  (`<hostname>:<path>`).
+- The plain branches in a checkout repo are only a snapshot for recovery.
+  The helper does not read them.
+
+A push is one commit on one ref.
+So it arrives completely or not at all.
+
+## Partial sync
+
+The sync tool may deliver a log before its objects.
+The helper uses a checkout's log only once all its objects are present.
+Until then, it keeps using the last complete one.
+
+## Combining the logs
+
+All checkouts compute the same view from the same logs.
+
+1. Every pushed value of a ref is an entry.
+2. An entry is hidden if a later push replaced it (see below).
+3. An entry is also hidden if another entry's commit contains it.
+   A fast-forward simply wins.
+4. The remaining entries are live.
+   If there is one, it is the ref.
+5. If there are several, the pushes diverged.
+   The newest push keeps the name.
+   Each other one appears as `<ref>-<checkout ID>`.
+
+"Newest" is the push date, not the commit date.
+Ties go by checkout ID, then by push ID.
+
+## Replacing
+
+A push replaces the entries it has seen:
+
+- every entry its new value contains;
+- every earlier entry of the same checkout;
+- the shown entry, even on a force push.
+
+Other diverged entries that it does not contain stay live.
+So a push never silently discards someone else's work.
+
+A delete is a push without a value.
+Deleting `<ref>-<checkout ID>` replaces only that entry.
+Pushing a commit to such a conflict name is rejected; merge it instead.
+
+## Name clashes
+
+Git can't store some pairs of names together.
+Examples: `feature` and `feature/x`, or `Topic` and `topic` on macOS.
+A central server rejects the second push; we only see it afterwards.
+
+- The older push loses.
+- It gets `-<checkout ID>` on its first name part: `feature-<id>/x`.
+- If even that clashes, it is not shown.
+- Each rename or drop is reported as a warning.
+
+## Local cache
+
+Each checkout has a private bare repo in `.git/syncfolder/<checkout ID>/`.
+It holds the last complete log of each checkout and the combined view.
+Git fetches from it, not from the folder.
+If a ref can't be stored there, only that ref is skipped, with a warning.
+
+## Copied checkouts
+
+A copied working directory shares the checkout ID.
+The helper notices when the folder's log is not one it wrote.
+The next push then takes a new ID and pushes the lost changes again.

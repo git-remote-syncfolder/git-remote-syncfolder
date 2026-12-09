@@ -6,21 +6,38 @@ A Git remote helper that allows a synced folder to act as storage for a Git remo
 
 ## Why not just a bare Git repository?
 
-In a synced folder, an ordinary bare repository usually works, but the following problems can happen:
+In a synced folder, an ordinary bare repository usually works, but the following problems can
+happen:
 
-- **Concurrent pushes:** the sync tool keeps one version of the file holding the branch. Whether the other version stays visible to Git depends on how that tool names it: sometimes it appears as an extra branch, sometimes not at all.
-- **Half-synced files:** a branch can point to commits that have not arrived yet, and Git fails with missing-object
-  errors until they do.
+- **Concurrent pushes:** the sync tool keeps one version of the file holding the branch. Whether
+  the other version stays visible to Git depends on how that tool names it: sometimes it appears
+  as an extra branch, sometimes not at all.
+- **Half-synced files:** a branch can point to commits that have not arrived yet, and Git fails
+  with missing-object errors until they do.
 
-The helper does not depend on how the sync tool handles conflicting copies: every checkout writes only its own files, so no copy is ever made, and when pushes diverge, the newest keeps the branch name and the others appear as `<branch>-<checkout ID>`. It also uses a checkout's state only once all its objects have arrived, so no branch points at missing objects.
+The helper does not depend on how the sync tool handles conflicting copies: every checkout writes
+only its own files, so no copy is ever made, and when pushes diverge, the newest keeps the branch
+name and the others appear as `<branch>-<checkout ID>`. It also uses a checkout's state only once
+all its objects have arrived, so no branch points at missing objects.
 
-## How it works
+## Usage
 
-1. Install the helper, so `git-remote-syncfolder` is on `PATH` (see [Install](#install)).
-2. Use a `syncfolder::{path}` URL for a Git remote, e.g. `git clone syncfolder::~/sync/project` or
-   `git remote add origin syncfolder::~/sync/project`. Git runs `git-remote-{scheme}` for such URLs.
+Install the helper, so `git-remote-syncfolder` is on `PATH` (see [Install](#install)).
+Git runs it for `syncfolder::{path}` URLs.
 
-The first push creates the folder (and intermediate directories, if missing).
+Create the remote from an existing repository. The first push creates the folder
+(and intermediate directories, if missing):
+
+    git remote add origin syncfolder::~/sync/project
+    git push -u origin main
+
+Clone it on another machine, once the folder has synced:
+
+    git clone syncfolder::~/sync/project
+
+Then use Git as usual: `git fetch`, `git pull` and `git push`.
+
+To understand how it works internally, see [Design](docs/design.md).
 
 ## Supported platforms
 
@@ -31,7 +48,8 @@ macOS and Linux. Not Windows; use WSL there.
 Goal: `git-remote-syncfolder` is on `PATH`.
 
 GUI apps are not started from a shell, so they don't see a `PATH` set in shell profiles. IntelliJ
-and VS Code load the login-shell environment at startup, so restart them after installing. On macOS, for apps that don't, set the PATH for all apps with
+and VS Code load the login-shell environment at startup, so restart them after installing. On
+macOS, for apps that don't, set the `PATH` for all apps with
 `sudo launchctl config user path "$PATH"` and reboot.
 
 ### Go
