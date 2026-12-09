@@ -1273,6 +1273,15 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 	a.init(w, sha1)
 	b.init(w, sha1)
 
+	// A remote just added, with no prior fetch, validates on a missing folder.
+	stdout, stderr, err := w.gitSplit(b.work, "ls-remote", "origin")
+	if err != nil {
+		t.Fatalf("ls-remote of a just-added remote: %v\n%s", err, stderr)
+	}
+	if want := "git-remote-syncfolder: " + b.folder + " does not exist yet; the first push creates it\n"; stdout != "" || stderr != want {
+		t.Fatalf("ls-remote of a just-added remote: stdout %q, stderr %q", stdout, stderr)
+	}
+
 	// An existing folder without a marker is refused and left untouched.
 	if err := os.MkdirAll(b.folder, 0o755); err != nil {
 		t.Fatal(err)
@@ -1285,18 +1294,43 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 		t.Fatalf("fetch wrote to the folder: %v", entries)
 	}
 
-	// Fetch, clone and ls-remote do not create a missing folder.
+	// A folder whose marker synced before its objects reads as empty, silently.
+	partial := filepath.Join(w.root, "b", "partial")
+	if err := os.MkdirAll(partial, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partial, markerName(sha1)), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if stdout, stderr, err := w.gitSplit(b.work, "ls-remote", "syncfolder::"+partial); err != nil || stdout != "" || stderr != "" {
+		t.Fatalf("ls-remote of a folder without objects: %v, stdout %q, stderr %q", err, stdout, stderr)
+	}
+
+	// Reading a missing folder gives an empty remote, warns, and creates
+	// nothing; -q does not silence the warning.
 	missing := filepath.Join(w.root, "b", "missing")
+	warning := missing + " does not exist yet; the first push creates it"
 	url := "syncfolder::" + missing
 	w.git(b.work, "remote", "set-url", "origin", url)
-	for _, args := range [][]string{{"fetch", "origin"}, {"ls-remote", url}} {
-		if out, err := w.run(b.work, "git", args...); err == nil || !strings.Contains(out, "push to it first") {
-			t.Fatalf("%v on a missing folder: %v, %s", args, err, out)
+	for _, args := range [][]string{{"fetch", "origin"}, {"fetch", "-q", "origin"}, {"ls-remote", url}} {
+		stdout, stderr, err := w.gitSplit(b.work, args...)
+		if err != nil {
+			t.Fatalf("%v on a missing folder: %v\n%s", args, err, stderr)
+		}
+		if wantStderr := "git-remote-syncfolder: " + warning + "\n"; stdout != "" || stderr != wantStderr {
+			t.Fatalf("%v on a missing folder: stdout %q, stderr %q", args, stdout, stderr)
 		}
 	}
-	if out, err := w.run(w.root, "git", "clone", url, filepath.Join(w.root, "b", "clone")); err == nil ||
-		!strings.Contains(out, "push to it first") {
-		t.Fatalf("clone of a missing folder: %v, %s", err, out)
+	clone := filepath.Join(w.root, "b", "clone")
+	stdout, stderr, err = w.gitSplit(w.root, "clone", url, clone)
+	if err != nil {
+		t.Fatalf("clone of a missing folder: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stderr, warning) || strings.Contains(stderr, "error:") {
+		t.Fatalf("clone of a missing folder: %s", stderr)
+	}
+	if refs := strings.TrimSpace(w.git(clone, "rev-list", "--all")); refs != "" {
+		t.Fatalf("clone of a missing folder is not empty: %s", refs)
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("reading created %s", missing)
@@ -1338,14 +1372,24 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 		t.Fatalf("HEAD symref = %q, want refs/heads/main", got)
 	}
 
-	// A push creates a missing folder again, even one deleted after earlier
-	// pushes; the other machines then show their old branches as conflicts.
+	// A folder deleted after earlier pushes reads as an empty remote too, with
+	// the warning; the fetch prunes the remote-tracking refs. The push still
+	// recreates the folder.
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := w.run(a.work, "git", "fetch", "origin"); err == nil ||
-		!strings.Contains(out, "push to it first") {
-		t.Fatalf("fetch of a missing folder: %v, %s", err, out)
+	stdout, stderr, err = w.gitSplit(a.work, "fetch", "origin")
+	if err != nil {
+		t.Fatalf("fetch of a missing folder: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stderr, "git-remote-syncfolder: "+dir+" does not exist yet; the first push creates it\n") || strings.Contains(stderr, "error:") {
+		t.Fatalf("fetch of a missing folder: %s", stderr)
+	}
+	if refs := strings.TrimSpace(w.git(a.work, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")); refs != "" {
+		t.Fatalf("origin refs after fetch of a missing folder: %s", refs)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("reading recreated %s", dir)
 	}
 	z := w.pushCommit(a, "z")
 	if _, err := os.Stat(filepath.Join(dir, markerName(sha1))); err != nil {

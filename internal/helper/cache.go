@@ -142,9 +142,12 @@ func (c *cache) refresh() (*state, error) {
 		}
 	}
 	st := &state{}
-	alternates := filepath.Join(c.dir, "objects", "info", "alternates")
-	if err := os.WriteFile(alternates, []byte(c.f.Path("objects")+"\n"), 0o666); err != nil {
-		return nil, err
+	// An alternate to missing objects only makes git upload-pack fail.
+	if _, err := os.Stat(c.f.Path("objects")); err == nil {
+		alternates := filepath.Join(c.dir, "objects", "info", "alternates")
+		if err := os.WriteFile(alternates, []byte(c.f.Path("objects")+"\n"), 0o666); err != nil {
+			return nil, err
+		}
 	}
 	for _, id := range ids {
 		tip, err := c.f.Repo(id).Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/log")

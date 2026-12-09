@@ -233,7 +233,9 @@ func (h *helper) option(arg string) string {
 	return "unsupported"
 }
 
-// uploadPack refreshes the cache and serves it with git upload-pack.
+// uploadPack refreshes the cache and serves it with git upload-pack. A folder
+// without a marker reads as an empty remote, with a warning, so a missing folder
+// can be cloned or added as a remote before its first push.
 func (h *helper) uploadPack(out *bufio.Writer) error {
 	if err := h.refresh(); err != nil {
 		return err
@@ -241,7 +243,7 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 	if format, err := h.f.Format(); err != nil {
 		return err
 	} else if format == "" {
-		return fmt.Errorf("%s does not exist; push to it first", h.f)
+		warn("%s does not exist yet; the first push creates it", string(h.f))
 	}
 	h.c.lock.Close()
 	fmt.Fprintln(out)
