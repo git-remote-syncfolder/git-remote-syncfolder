@@ -32,13 +32,14 @@ func TestFolderFormat(t *testing.T) {
 		fails   bool
 	}{
 		{nil, "", false},
-		{[]string{MarkerPrefix + "v1-sha1"}, "sha1", false},
-		{[]string{MarkerPrefix + "v1-sha256"}, "sha256", false},
-		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v1-sha256"}, "", true},
-		{[]string{MarkerPrefix + "v2"}, "", true},
+		{[]string{MarkerPrefix + "v2-sha1"}, "sha1", false},
+		{[]string{MarkerPrefix + "v2-sha256"}, "sha256", false},
+		{[]string{MarkerPrefix + "v2-sha1", MarkerPrefix + "v2-sha256"}, "", true},
+		{[]string{MarkerPrefix + "v3"}, "", true},
+		{[]string{MarkerPrefix + "v1-sha1"}, "", true},
 		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v2-sha1"}, "sha1", false},
-		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v1-sha1.sync-conflict-20261203-010101"}, "sha1", false},
-		{[]string{MarkerPrefix + "v1-md5"}, "", true},
+		{[]string{MarkerPrefix + "v2-sha1", MarkerPrefix + "v2-sha1.sync-conflict-20261203-010101"}, "sha1", false},
+		{[]string{MarkerPrefix + "v2-md5"}, "", true},
 	} {
 		f := Folder(t.TempDir())
 		for _, m := range tc.markers {
@@ -61,7 +62,7 @@ func TestFolderCreate(t *testing.T) {
 	if b, _ := os.ReadFile(f.Path("README.txt")); string(b) != readme {
 		t.Fatalf("README.txt = %q", b)
 	}
-	if b, err := os.ReadFile(f.Path(MarkerPrefix + "v1-sha256")); err != nil || len(b) != 0 {
+	if b, err := os.ReadFile(f.Path(MarkerPrefix + "v2-sha256")); err != nil || len(b) != 0 {
 		t.Fatalf("marker = %q, %v", b, err)
 	}
 	if fi, err := os.Stat(f.Path("objects", "pack")); err != nil || !fi.IsDir() {
@@ -94,7 +95,7 @@ func TestFolderUsable(t *testing.T) {
 	if err := f.Create("sha1"); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(f.Path(MarkerPrefix + "v1-sha1")); len(b) != 0 {
+	if b, _ := os.ReadFile(f.Path(MarkerPrefix + "v2-sha1")); len(b) != 0 {
 		t.Fatalf("marker = %q", b)
 	}
 	if err := f.Usable(); err != nil {

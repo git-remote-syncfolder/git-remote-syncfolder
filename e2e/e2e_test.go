@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -30,7 +31,7 @@ const (
 )
 
 // markerName is the empty marker file that records the folder's format.
-func markerName(f objFormat) string { return "git-remote-syncfolder-marker-v1-" + string(f) }
+func markerName(f objFormat) string { return "git-remote-syncfolder-marker-v2-" + string(f) }
 
 // readmeText is the exact README.txt content the helper writes once.
 const readmeText = "This folder is a Git remote managed by git-remote-syncfolder.\n" +
@@ -163,12 +164,17 @@ func (w *world) git(dir string, args ...string) string {
 
 func (w *world) gitSplit(dir string, args ...string) (stdout, stderr string, err error) {
 	w.t.Helper()
-	cmd := exec.Command("git", args...)
+	return w.runSplit(dir, "git", args...)
+}
+
+// runSplit runs a command and returns its stdout and stderr.
+func (w *world) runSplit(dir, name string, args ...string) (stdout, stderr string, err error) {
+	w.t.Helper()
+	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	cmd.Env = w.env
 	var so, se bytes.Buffer
-	cmd.Stdout = &so
-	cmd.Stderr = &se
+	cmd.Stdout, cmd.Stderr = &so, &se
 	err = cmd.Run()
 	return so.String(), se.String(), err
 }
@@ -209,6 +215,12 @@ func (w *world) objFormatOf(dir string) string {
 
 func (w *world) cfg(m *machine, key string) string {
 	return strings.TrimSpace(w.git(m.work, "config", "--get", key))
+}
+
+// localConfig returns the checkout's local config.
+func (w *world) localConfig(dir string) string {
+	w.t.Helper()
+	return w.git(dir, "config", "--local", "--list")
 }
 
 // lsRemote lists remote refs; dir "" runs outside any checkout.
@@ -1675,7 +1687,7 @@ func TestInvalidEventKeepsEarlierState(t *testing.T) {
 	repo := filepath.Join(a.folder, id+".git")
 	head := strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", "refs/syncfolder/log"))
 	tree := strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", head+"^{tree}"))
-	bad := strings.TrimSpace(w.git("", "--git-dir="+repo, "commit-tree", tree, "-p", head, "-m", "packed-refs "+y+" replaces"))
+	bad := strings.TrimSpace(w.git("", "--git-dir="+repo, "commit-tree", tree, "-p", head, "-m", "packed-refs updated to "+y))
 	w.git("", "--git-dir="+repo, "update-ref", "refs/syncfolder/log", bad)
 
 	w.sync(a.folder, b.folder)
@@ -1816,6 +1828,216 @@ func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
 	shown := "refs/heads/main-" + loserID + "-" + loserID
 	if _, ok := w.lsRemote("", "syncfolder::"+a.folder)[shown]; !ok {
 		t.Fatalf("renamed conflict name %s not fetchable", shown)
+	}
+}
+
+// TestStatus: --status shows each checkout's newest push, oldest first.
+func TestStatus(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	// b's newest push is a delete, later than a's push of x.
+	time.Sleep(1100 * time.Millisecond)
+	z := w.pushCommit(b, "z")
+	w.git(b.work, "branch", "gone", z)
+	w.git(b.work, "push", "origin", "gone")
+	time.Sleep(1100 * time.Millisecond)
+	w.git(b.work, "push", "origin", "--delete", "gone")
+	w.syncBoth(a.folder, b.folder)
+
+	before := w.localConfig(a.work)
+	out, err := w.run(a.work, "git-remote-syncfolder", "--status", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := w.localConfig(a.work); after != before {
+		t.Errorf("--status changed the local config:\n%s\nvs\n%s", before, after)
+	}
+	id := w.cfg(a, "remote.origin.syncfolderid")
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n\n"
+	if !strings.HasPrefix(out, header) {
+		t.Fatalf("status header:\n%q\nwant prefix %q", out, header)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := func(m *machine) string {
+		dir, err := filepath.EvalSymlinks(m.work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return host + ":" + dir
+	}
+	// Only the newest push of each checkout is shown, a's before b's.
+	for _, n := range []string{name(a), name(b)} {
+		if c := strings.Count(out, n); c != 1 {
+			t.Errorf("%q appears %d times:\n%s", n, c, out)
+		}
+	}
+	if strings.Index(out, name(a)) > strings.Index(out, name(b)) {
+		t.Errorf("newest pushes are not oldest first:\n%s", out)
+	}
+	if !strings.Contains(out, "refs/heads/main updated to "+x) {
+		t.Errorf("a's change line missing:\n%s", out)
+	}
+	if !regexp.MustCompile(`refs/heads/gone deleted, replaces [0-9a-f]+`).MatchString(out) {
+		t.Errorf("b's delete line missing:\n%s", out)
+	}
+	if strings.Contains(out, z) {
+		t.Errorf("b's earlier push is shown:\n%s", out)
+	}
+
+	// The remote name is required.
+	if out, err := w.run(a.work, "git-remote-syncfolder", "--status"); err == nil ||
+		!strings.Contains(out, "usage: git-remote-syncfolder --status <remote>") {
+		t.Fatalf("--status without a remote: %v, %s", err, out)
+	}
+
+	// A remote that is not a syncfolder remote is refused.
+	w.git(a.work, "remote", "add", "plain", "https://example.com/repo.git")
+	beforePlain := w.localConfig(a.work)
+	if out, err := w.run(a.work, "git-remote-syncfolder", "--status", "plain"); err == nil ||
+		!strings.Contains(out, "not a syncfolder") {
+		t.Fatalf("status of a non-syncfolder remote: %v, %s", err, out)
+	}
+	if after := w.localConfig(a.work); after != beforePlain {
+		t.Errorf("failed --status changed the local config:\n%s\nvs\n%s", beforePlain, after)
+	}
+
+	// A checkout without a checkout ID was never fetched or pushed.
+	c := w.machine("c")
+	c.init(w, sha1)
+	beforeMissing := w.localConfig(c.work)
+	if out, err := w.run(c.work, "git-remote-syncfolder", "--status", "origin"); err == nil ||
+		!strings.Contains(out, "no checkout ID") {
+		t.Fatalf("status without a checkout ID: %v, %s", err, out)
+	}
+	if after := w.localConfig(c.work); after != beforeMissing {
+		t.Errorf("failed --status changed the local config:\n%s\nvs\n%s", beforeMissing, after)
+	}
+
+	// An invalid checkout ID is reported and not replaced.
+	d := w.machine("d")
+	d.init(w, sha1)
+	w.git(d.work, "config", "remote.origin.syncfolderid", "bad")
+	beforeInvalid := w.localConfig(d.work)
+	if out, err := w.run(d.work, "git-remote-syncfolder", "--status", "origin"); err == nil ||
+		!strings.Contains(out, "invalid checkout ID") {
+		t.Fatalf("status with an invalid checkout ID: %v, %s", err, out)
+	}
+	if after := w.localConfig(d.work); after != beforeInvalid {
+		t.Errorf("failed --status changed the local config:\n%s\nvs\n%s", beforeInvalid, after)
+	}
+}
+
+// TestStatusRelativeURL: a relative URL resolves against the worktree root,
+// even when --status runs from a subdirectory.
+func TestStatusRelativeURL(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.git(a.work, "remote", "set-url", "origin", "syncfolder::../folder")
+
+	sub := filepath.Join(a.work, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := w.run(sub, "git-remote-syncfolder", "--status", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := w.cfg(a, "remote.origin.syncfolderid")
+	header := "origin  syncfolder::../folder  (this checkout: " + id[:7] + "..)\n\n"
+	if !strings.HasPrefix(out, header) {
+		t.Fatalf("status header:\n%q\nwant prefix %q", out, header)
+	}
+	if !strings.Contains(out, "refs/heads/main updated to "+x) {
+		t.Errorf("change line missing:\n%s", out)
+	}
+}
+
+// TestStatusInsteadOf: --status resolves the URL like Git, including insteadOf.
+func TestStatusInsteadOf(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.git(a.work, "config", "url.syncfolder::"+a.folder+".insteadOf", "mysync")
+	w.git(a.work, "remote", "set-url", "origin", "mysync")
+
+	out, err := w.run(a.work, "git-remote-syncfolder", "--status", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := w.cfg(a, "remote.origin.syncfolderid")
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n\n"
+	if !strings.HasPrefix(out, header) {
+		t.Fatalf("status header:\n%q\nwant prefix %q", out, header)
+	}
+	if !strings.Contains(out, "refs/heads/main updated to "+x) {
+		t.Errorf("change line missing:\n%s", out)
+	}
+}
+
+// TestStatusMissingFolder: a known checkout with a missing folder prints only
+// the header and exits 0, like a fetch's empty remote.
+func TestStatusMissingFolder(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	id := w.cfg(a, "remote.origin.syncfolderid")
+	beforeMissingFolder := w.localConfig(a.work)
+	if err := os.RemoveAll(a.folder); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := w.runSplit(a.work, "git-remote-syncfolder", "--status", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := w.localConfig(a.work); after != beforeMissingFolder {
+		t.Errorf("--status changed the local config:\n%s\nvs\n%s", beforeMissingFolder, after)
+	}
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n\n"
+	if stdout != header {
+		t.Fatalf("stdout = %q, want header only %q", stdout, header)
+	}
+	if !strings.Contains(stderr, "does not exist yet; the first push creates it") {
+		t.Fatalf("missing warning: %q", stderr)
+	}
+}
+
+// TestV1FolderMigrationHint: a v1 folder explains that it is outdated and how
+// to migrate.
+func TestV1FolderMigrationHint(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	if err := os.MkdirAll(a.folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.write(filepath.Join(a.folder, "git-remote-syncfolder-marker-v1-sha1"), "")
+
+	_, stderr, err := w.gitSplit(a.work, "fetch", "origin")
+	if err == nil {
+		t.Fatal("fetch of a v1 folder succeeded")
+	}
+	for _, want := range []string{
+		`"git-remote-syncfolder-marker-v1-sha1"`,
+		"only reads",
+		"it was created by another version",
+		"push to a new folder to migrate",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("message missing %q:\n%s", want, stderr)
+		}
 	}
 }
 

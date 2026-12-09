@@ -67,10 +67,10 @@ func (f Folder) IDs() ([]string, error) {
 const MarkerPrefix = "git-remote-syncfolder-marker-"
 
 // markerName is the exact name of a format marker this version writes.
-func markerName(format string) string { return MarkerPrefix + "v1-" + format }
+func markerName(format string) string { return MarkerPrefix + "v2-" + format }
 
 // Format returns the object format named by the folder's
-// git-remote-syncfolder-marker-v1-<format> marker, or "" for a missing marker.
+// git-remote-syncfolder-marker-v2-<format> marker, or "" for a missing marker.
 func (f Folder) Format() (string, error) {
 	var markers, unknown []string
 	entries, err := f.entries(func(de fs.DirEntry) bool { return strings.HasPrefix(de.Name(), MarkerPrefix) })
@@ -89,12 +89,12 @@ func (f Folder) Format() (string, error) {
 		if len(unknown) == 0 {
 			return "", nil
 		}
-		return "", fmt.Errorf("%s has marker %q; this version of git-remote-syncfolder only reads %q or %q", f, unknown[0], markerName("sha1"), markerName("sha256"))
+		return "", fmt.Errorf("%s has marker %q; this version of git-remote-syncfolder only reads %q or %q; it was created by another version: push to a new folder to migrate", f, unknown[0], markerName("sha1"), markerName("sha256"))
 	}
 	if len(markers) > 1 {
 		return "", fmt.Errorf("%s has several markers (%s): two machines initialized it with different object formats; delete the folder and push again", f, strings.Join(markers, ", "))
 	}
-	return strings.TrimPrefix(markers[0], MarkerPrefix+"v1-"), nil
+	return strings.TrimPrefix(markers[0], MarkerPrefix+"v2-"), nil
 }
 
 // Usable returns an error unless f is a syncfolder folder or does not exist yet.

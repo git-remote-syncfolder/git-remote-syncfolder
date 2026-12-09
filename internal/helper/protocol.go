@@ -75,14 +75,7 @@ func warn(format string, a ...any) {
 
 // newHelper prepares a session; a named remote gets a checkout ID on first use.
 func newHelper(remote, url string) (*helper, error) {
-	if rest, ok := strings.CutPrefix(url, "~"); ok && (rest == "" || rest[0] == '/') {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		url = home + rest
-	}
-	path, err := filepath.Abs(url)
+	path, err := folderPath(url)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +103,18 @@ func newHelper(remote, url string) (*helper, error) {
 		return nil, err
 	}
 	return h, h.newID()
+}
+
+// folderPath expands a leading ~ and makes a syncfolder:: URL's path absolute.
+func folderPath(url string) (string, error) {
+	if rest, ok := strings.CutPrefix(url, "~"); ok && (rest == "" || rest[0] == '/') {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		url = home + rest
+	}
+	return filepath.Abs(url)
 }
 
 // newID gives the checkout a new random ID.
@@ -140,6 +145,18 @@ func (h *helper) refresh() (err error) {
 	h.c.quiet = h.quiet
 	h.st, err = h.c.refresh()
 	return err
+}
+
+// warnMissingFolder reports a folder without a marker, which reads as empty.
+func (h *helper) warnMissingFolder() error {
+	format, err := h.f.Format()
+	if err != nil {
+		return err
+	}
+	if format == "" {
+		warn("%s does not exist yet; the first push creates it", string(h.f))
+	}
+	return nil
 }
 
 // name returns the readable checkout name: hostname and the working tree's
@@ -240,10 +257,8 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 	if err := h.refresh(); err != nil {
 		return err
 	}
-	if format, err := h.f.Format(); err != nil {
+	if err := h.warnMissingFolder(); err != nil {
 		return err
-	} else if format == "" {
-		warn("%s does not exist yet; the first push creates it", string(h.f))
 	}
 	h.c.lock.Close()
 	fmt.Fprintln(out)

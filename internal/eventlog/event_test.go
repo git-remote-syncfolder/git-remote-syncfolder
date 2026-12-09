@@ -30,16 +30,20 @@ func mustValue(t *testing.T, v, format string) Value {
 }
 
 func TestChangesRoundTrip(t *testing.T) {
-	msg := "HEAD refs/heads/main replaces e5\n" +
-		"refs/heads/dev " + o2 + " rewrite replaces e3\n" +
-		"refs/heads/main " + o1 + " replaces e1 e2\n" +
-		"refs/heads/old - replaces e4\n" +
-		"refs/tags/v1 " + o3 + " replaces\n"
+	msg := "HEAD updated to refs/heads/main\n" +
+		"refs/heads/a, updated to " + o3 + ", force\n" +
+		"refs/heads/b, deleted, replaces e5\n" +
+		"refs/heads/dev updated to " + o2 + ", force, replaces e3\n" +
+		"refs/heads/main updated to " + o1 + ", replaces e1 e2\n" +
+		"refs/heads/old deleted, replaces e4\n" +
+		"refs/tags/v1 updated to " + o3 + "\n"
 	cs, err := Parse(msg, "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cs) != 5 || !cs[1].Rewrite || cs[2].Value.String() != o1 || len(cs[2].Replaces) != 2 || len(cs[4].Replaces) != 0 {
+	if len(cs) != 7 || cs[1].Ref.String() != "refs/heads/a," || !cs[1].Rewrite ||
+		cs[2].Ref.String() != "refs/heads/b," || !cs[2].Value.IsDelete() ||
+		!cs[3].Rewrite || cs[4].Value.String() != o1 || len(cs[4].Replaces) != 2 || len(cs[6].Replaces) != 0 {
 		t.Fatalf("parsed %+v", cs)
 	}
 	if got := Format(cs); got != msg {
@@ -52,13 +56,13 @@ func TestFormatChangesSortsAndDedups(t *testing.T) {
 		{Ref: mustRef(t, "refs/heads/b"), Value: DeleteValue(), Replaces: []string{"e2", "e1", "e2"}},
 		{Ref: mustRef(t, "refs/heads/a"), Value: mustValue(t, o1, "sha1"), Rewrite: true},
 	})
-	if want := "refs/heads/a " + o1 + " rewrite replaces\nrefs/heads/b - replaces e1 e2\n"; got != want {
+	if want := "refs/heads/a updated to " + o1 + ", force\nrefs/heads/b deleted, replaces e1 e2\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
 func TestParseChangesToleratesSpacing(t *testing.T) {
-	cs, err := Parse("refs/heads/main   "+o1+"   replaces  e1\n\n", "sha1")
+	cs, err := Parse("refs/heads/main   updated   to   "+o1+", replaces  e1\n\n", "sha1")
 	if err != nil || len(cs) != 1 || cs[0].Replaces[0] != "e1" {
 		t.Fatalf("got %+v, %v", cs, err)
 	}
@@ -67,11 +71,31 @@ func TestParseChangesToleratesSpacing(t *testing.T) {
 func TestParseChangesRejectsMalformed(t *testing.T) {
 	for _, msg := range []string{
 		"refs/heads/main\n",
-		"refs/heads/main " + o1 + "\n",
-		"refs/heads/main " + o1 + " e1\n",
-		"refs/heads/main " + o1 + " rewrite\n",
-		"packed-refs " + o1 + " replaces\n",
-		"refs/heads/main deadbeef replaces\n",
+		"refs/heads/main " + o1 + " replaces\n",
+		"refs/heads/main - replaces e1\n",
+		"refs/heads/main updated\n",
+		"refs/heads/main updated to\n",
+		"refs/heads/main updated to " + o1 + " extra\n",
+		"refs/heads/main updated to " + o1 + " (replaces e1)\n",
+		"refs/heads/main updated to " + o1 + " (force)\n",
+		"refs/heads/main points to refs/heads/main\n",
+		"refs/heads/main updated to " + o1 + ", replaces\n",
+		"refs/heads/main updated to " + o1 + ", bogus\n",
+		"refs/heads/main updated to " + o1 + ", replaces e1, force\n",
+		"refs/heads/main updated to " + o1 + ", force, force\n",
+		"refs/heads/main updated to " + o1 + ", replaces e1, replaces e2\n",
+		"refs/heads/main updated to " + o1 + ", replaces e1,\n",
+		"refs/heads/main updated to " + o1 + ", replaces e,1\n",
+		"refs/heads/main updated to -\n",
+		"refs/heads/main updated to " + o1 + ", \n",
+		"refs/heads/main deleted extra\n",
+		"refs/heads/main updated to -\n",
+		"refs/heads/main updated to refs/tags/v\n",
+		"refs/heads/main points to " + o1 + "\n",
+		"HEAD points to HEAD\n",
+		"packed-refs updated to " + o1 + "\n",
+		"refs/heads/main updated to deadbeef\n",
+		"refs/heads/main updated to " + strings.ToUpper(strings.Repeat("a", 40)) + "\n",
 	} {
 		if _, err := Parse(msg, "sha1"); err == nil {
 			t.Errorf("Parse(%q) succeeded", msg)
@@ -118,7 +142,7 @@ func TestParseRef(t *testing.T) {
 }
 
 func TestParseReplaceRef(t *testing.T) {
-	cs, err := Parse("refs/replace/"+o1+" "+o2+" replaces\n", "sha1")
+	cs, err := Parse("refs/replace/"+o1+" updated to "+o2+"\n", "sha1")
 	if err != nil || len(cs) != 1 || cs[0].Ref.String() != "refs/replace/"+o1 {
 		t.Fatalf("replace event = %+v, %v", cs, err)
 	}

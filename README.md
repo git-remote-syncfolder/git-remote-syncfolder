@@ -20,6 +20,8 @@ only its own files, so no copy is ever made, and when pushes diverge, the newest
 name and the others appear as `<branch>-<checkout ID>`. It also uses a checkout's state only once
 all its objects have arrived, so no branch points at missing objects.
 
+For more details, see [Design](docs/design.md).
+
 ## Usage
 
 Install the helper, so `git-remote-syncfolder` is on `PATH` (see [Install](#install)).
@@ -42,7 +44,10 @@ Clone it on another machine, once the folder has synced:
 
 Then use Git as usual: `git fetch`, `git pull` and `git push`.
 
-To understand how it works internally, see [Design](docs/design.md).
+To see the state of the remote with each checkout's newest push, run this in a checkout, with the
+remote's name:
+
+    git-remote-syncfolder --status origin
 
 ## Supported platforms
 

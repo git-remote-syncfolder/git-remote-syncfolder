@@ -10,7 +10,7 @@ The helper reads all checkouts' files and combines them into one remote.
 
 ```
 README.txt
-git-remote-syncfolder-marker-v1-<format>   object format: sha1 or sha256
+git-remote-syncfolder-marker-v2-<format>   object format: sha1 or sha256
 objects/pack/                              shared objects
 <checkout ID>.git/                         one bare repo per checkout
 ```

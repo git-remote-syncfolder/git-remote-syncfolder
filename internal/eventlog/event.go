@@ -143,7 +143,7 @@ func ParseValue(v, format string) (Value, error) {
 	}
 }
 
-// String renders the value as an event line does.
+// String returns the object ID, the symref target, or "-" for a delete.
 func (v Value) String() string {
 	switch v.kind {
 	case valueDelete:
@@ -190,13 +190,17 @@ func Format(cs []Change) string {
 	var b strings.Builder
 	sorted := slices.SortedFunc(slices.Values(cs), func(x, y Change) int { return strings.Compare(x.Ref.name, y.Ref.name) })
 	for _, c := range sorted {
-		b.WriteString(c.Ref.name + " " + c.Value.String())
-		if c.Rewrite {
-			b.WriteString(" rewrite")
+		b.WriteString(c.Ref.name)
+		if c.Value.IsDelete() {
+			b.WriteString(" deleted")
+		} else {
+			b.WriteString(" updated to " + c.Value.String())
 		}
-		b.WriteString(" replaces")
-		for _, id := range slices.Compact(slices.Sorted(slices.Values(c.Replaces))) {
-			b.WriteString(" " + id)
+		if c.Rewrite {
+			b.WriteString(", force")
+		}
+		if ids := slices.Compact(slices.Sorted(slices.Values(c.Replaces))); len(ids) > 0 {
+			b.WriteString(", replaces " + strings.Join(ids, " "))
 		}
 		b.WriteString("\n")
 	}
@@ -207,30 +211,51 @@ func Format(cs []Change) string {
 func Parse(msg, format string) ([]Change, error) {
 	var cs []Change
 	for line := range strings.Lines(msg) {
-		f := strings.Fields(line)
-		if len(f) == 0 {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
-		ref, err := ParseRef(f[0])
+		malformed := func() error { return fmt.Errorf("event line %q: malformed", line) }
+		name, rest, _ := strings.Cut(line, " ")
+		ref, err := ParseRef(name)
 		if err != nil {
-			return nil, fmt.Errorf("event line %q: %w", strings.TrimSpace(line), err)
+			return nil, fmt.Errorf("event line %q: %w", line, err)
 		}
-		if len(f) < 2 {
-			return nil, fmt.Errorf("malformed event line %q", strings.TrimSpace(line))
+		parts := strings.Split(rest, ", ")
+		f := strings.Fields(parts[0])
+		c := Change{Ref: ref}
+		switch {
+		case len(f) == 1 && f[0] == "deleted":
+			c.Value = DeleteValue()
+		case len(f) == 3 && f[0] == "updated" && f[1] == "to":
+			if c.Value, err = ParseValue(f[2], format); err != nil {
+				return nil, fmt.Errorf("event line %q: %w", line, err)
+			}
+			if c.Value.IsDelete() {
+				return nil, malformed()
+			}
+		default:
+			return nil, malformed()
 		}
-		value, err := ParseValue(f[1], format)
-		if err != nil {
-			return nil, fmt.Errorf("event line %q: %w", strings.TrimSpace(line), err)
+		i := 1
+		if i < len(parts) && parts[i] == "force" {
+			c.Rewrite = true
+			i++
 		}
-		f = f[2:]
-		c := Change{Ref: ref, Value: value}
-		if len(f) > 0 && f[0] == "rewrite" {
-			c.Rewrite, f = true, f[1:]
+		if i < len(parts) && strings.HasPrefix(parts[i], "replaces ") {
+			if c.Replaces = strings.Fields(strings.TrimPrefix(parts[i], "replaces ")); len(c.Replaces) == 0 {
+				return nil, malformed()
+			}
+			for _, id := range c.Replaces {
+				if strings.ContainsRune(id, ',') {
+					return nil, malformed()
+				}
+			}
+			i++
 		}
-		if len(f) == 0 || f[0] != "replaces" {
-			return nil, fmt.Errorf("malformed event line %q", strings.TrimSpace(line))
+		if i != len(parts) {
+			return nil, malformed()
 		}
-		c.Replaces = f[1:]
 		cs = append(cs, c)
 	}
 	return cs, nil

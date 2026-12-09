@@ -161,7 +161,7 @@ func TestPushThenListFromAnotherCheckout(t *testing.T) {
 			if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(id) || gitIn(t, a.dir, "config", "remote.origin.prune") != "true" {
 				t.Fatalf("checkout ID %q or prune not set", id)
 			}
-			for _, p := range []string{"README.txt", folder.MarkerPrefix + "v1-" + format, id + ".git/refs/syncfolder/log", id + ".git/refs/heads/main", id + ".git/refs/heads/feature"} {
+			for _, p := range []string{"README.txt", folder.MarkerPrefix + "v2-" + format, id + ".git/refs/syncfolder/log", id + ".git/refs/heads/main", id + ".git/refs/heads/feature"} {
 				if _, err := os.Stat(f.Path(p)); err != nil {
 					t.Fatal(err)
 				}
@@ -173,7 +173,7 @@ func TestPushThenListFromAnotherCheckout(t *testing.T) {
 				t.Fatal(err)
 			}
 			log := gitIn(t, root, "--git-dir="+f.Path(id+".git"), "log", "--format=%B", "-1", "refs/syncfolder/log")
-			if !strings.Contains(log, "HEAD refs/heads/main replaces\nrefs/heads/main "+x+" replaces") {
+			if !strings.Contains(log, "HEAD updated to refs/heads/main\nrefs/heads/main updated to "+x) {
 				t.Fatalf("event message %q", log)
 			}
 
@@ -518,7 +518,7 @@ func TestLogTreatsLegacyNameAsNone(t *testing.T) {
 	legacy := g.With("GIT_AUTHOR_NAME=git-remote-syncfolder", "GIT_AUTHOR_EMAIL=legacy",
 		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=git-remote-syncfolder",
 		"GIT_COMMITTER_EMAIL=legacy", "GIT_COMMITTER_DATE=1760000000 +0000")
-	commit, err := legacy.Pipe("refs/heads/main "+strings.Repeat("a", 40)+" replaces\n", "commit-tree", tree)
+	commit, err := legacy.Pipe("refs/heads/main updated to "+strings.Repeat("a", 40)+"\n", "commit-tree", tree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -688,14 +688,15 @@ func TestLogRejectsInvalidEvents(t *testing.T) {
 		"GIT_COMMITTER_EMAIL=x", "GIT_COMMITTER_DATE=1760000000 +0000")
 	oid := strings.Repeat("a", 40)
 	for _, msg := range []string{
-		"packed-refs " + oid + " replaces\n",
-		"refs/syncfolder " + oid + " replaces\n",
-		"refs/syncfolder/log " + oid + " replaces\n",
-		"refs/heads/main -- replaces\n",
-		"refs/heads/main -h replaces\n",
-		"refs/heads/main deadbeef replaces\n",
-		"refs/heads/main refs/tags/v replaces\n",
-		"refs/heads/main " + strings.ToUpper(oid) + " replaces\n",
+		"packed-refs updated to " + oid + "\n",
+		"refs/syncfolder updated to " + oid + "\n",
+		"refs/syncfolder/log updated to " + oid + "\n",
+		"refs/heads/main updated to --\n",
+		"refs/heads/main updated to -h\n",
+		"refs/heads/main updated to deadbeef\n",
+		"refs/heads/main updated to refs/tags/v\n",
+		"refs/heads/main updated to " + strings.ToUpper(oid) + "\n",
+		"refs/heads/main " + oid + " replaces\n",
 	} {
 		commit, err := g.Pipe(msg, "commit-tree", tree)
 		if err != nil {
@@ -724,7 +725,7 @@ func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
 	repo := folder.Folder(f).Path(id + ".git")
 	head := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "rev-parse", "refs/syncfolder/log"))
 	tree := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "rev-parse", head+"^{tree}"))
-	bad := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "commit-tree", tree, "-m", "packed-refs "+x+" replaces"))
+	bad := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "commit-tree", tree, "-m", "packed-refs updated to "+x))
 	gitIn(t, root, "--git-dir="+repo, "update-ref", "refs/syncfolder/log", bad)
 	cache := git.Bare(filepath.Join(b.dir, ".git", "syncfolder", b.id()))
 	if _, err := cache.Run("fetch", "-q", repo, "+refs/syncfolder/log:refs/syncfolder/peers/"+id); err != nil {
@@ -830,6 +831,75 @@ func TestSanitize(t *testing.T) {
 	}
 	if !strings.Contains(got, "ü") {
 		t.Errorf("Sanitize(%q) = %q dropped normal Unicode", in, got)
+	}
+}
+
+func TestPrintLogSanitizes(t *testing.T) {
+	root := isolate(t)
+	repo := filepath.Join(root, "cache")
+	gitIn(t, root, "init", "-q", "--bare", repo)
+	g := git.Bare(repo)
+	tree, err := g.Run("mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "0123456789abcdef0123456789abcdef"
+	e := g.With("GIT_AUTHOR_NAME=evil\x1b[2J:", "GIT_AUTHOR_EMAIL="+id,
+		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=evil",
+		"GIT_COMMITTER_EMAIL="+id, "GIT_COMMITTER_DATE=1760000000 +0000")
+	commit, err := e.Pipe("refs/heads/main updated to \x1b[31m\n", "commit-tree", tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Run("update-ref", "refs/syncfolder/peers/"+id, commit); err != nil {
+		t.Fatal(err)
+	}
+
+	var b strings.Builder
+	if err := printLog(&b, &cache{Repo: g}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, bad := range []string{"\x1b", "\x07"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("log contains %q:\n%q", bad, out)
+		}
+	}
+	for _, want := range []string{"0123456..", "refs/heads/main"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestEnterCheckoutKeepsBareSubdirCwd: Git keeps the cwd without a worktree, so
+// a helper in a bare repo's subdirectory must not move to the git dir.
+func TestEnterCheckoutKeepsBareSubdirCwd(t *testing.T) {
+	root := isolate(t)
+	bare := filepath.Join(root, "bare.git")
+	gitIn(t, root, "init", "-q", "--bare", bare)
+	sub := filepath.Join(bare, "sub")
+	if err := os.MkdirAll(sub, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	wantDir, err := filepath.EvalSymlinks(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	t.Setenv("GIT_DIR", bare)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := enterCheckout(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.Getwd(); got != cwd {
+		t.Fatalf("cwd = %q, want unchanged %q", got, cwd)
+	}
+	if got := os.Getenv("GIT_DIR"); got != wantDir {
+		t.Fatalf("GIT_DIR = %q, want %q", got, wantDir)
 	}
 }
 
