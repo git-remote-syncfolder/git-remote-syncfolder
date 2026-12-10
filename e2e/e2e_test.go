@@ -1759,35 +1759,16 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 	if winner == "" || renamedCase == "" {
 		t.Fatalf("case variant not renamed: %v", refs)
 	}
-	if !strings.Contains(winner, "opic") {
-		t.Fatalf("winner = %q", winner)
-	}
 	loser := "refs/heads/topic"
 	if winner == loser {
 		loser = "refs/heads/Topic"
 	}
-	w.git(a.work, "push", "--force", "origin", x+":"+loser)
-	w.git(a.work, "fetch", "origin")
-
-	refs = w.lsRemote("", "syncfolder::"+a.folder)
-	winner, renamedCase, rewritten := "", "", false
-	for ref, value := range refs {
-		name := strings.ToLower(ref)
-		switch {
-		case name == "refs/heads/topic":
-			winner = ref
-		case strings.HasPrefix(name, "refs/heads/topic-"):
-			renamedCase = ref
-		}
-		if (name == "refs/heads/topic" || strings.HasPrefix(name, "refs/heads/topic-")) && value == x {
-			rewritten = true
-		}
+	// Winning would hide the shown winner, which a server rejects.
+	if out, err := w.run(a.work, "git", "push", "--force", "origin", x+":"+loser); err == nil || !strings.Contains(out, "'"+winner+"' exists") {
+		t.Fatalf("force push hiding %s was not rejected: %v\n%s", winner, err, out)
 	}
-	if !rewritten {
-		t.Fatalf("rewritten value hidden: %v", refs)
-	}
-	if winner == "" || renamedCase == "" {
-		t.Fatalf("renamed branch missing: %v", refs)
+	if got := w.lsRemote("", "syncfolder::"+a.folder); !maps.Equal(got, refs) {
+		t.Fatalf("rejected push changed refs: %v, want %v", got, refs)
 	}
 	w.git(a.work, "push", "origin", ":"+renamedCase)
 	w.git(a.work, "fetch", "origin")
@@ -1804,20 +1785,23 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 // D/F with a real ref is renamed, so repeated fetches keep working.
 func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
 	w := newWorld(t)
-	a, b := w.machine("a"), w.machine("b")
+	a, b, c := w.machine("a"), w.machine("b"), w.machine("c")
 	a.init(w, sha1)
 	x := w.pushCommit(a, "x")
 	w.sync(a.folder, b.folder)
 	b.clone(w)
+	w.sync(a.folder, c.folder)
+	c.clone(w)
 
 	y := w.pushCommit(a, "y")
 	z := w.pushCommit(b, "z")
 	_, _, _, _, loserID := conflictParts(w, a, b, y, z)
 
+	// c has not seen the conflict name yet, so its push is accepted.
+	time.Sleep(1100 * time.Millisecond)
 	real := "main-" + loserID + "/x"
-	w.git(a.work, "branch", real, x)
-	w.git(a.work, "push", "origin", real)
-	w.sync(a.folder, b.folder)
+	w.git(c.work, "push", "origin", x+":refs/heads/"+real)
+	w.syncBoth(a.folder, c.folder)
 
 	for range 2 {
 		_, stderr, err := w.gitSplit(a.work, "fetch", "origin")

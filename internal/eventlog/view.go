@@ -304,6 +304,15 @@ func (k keptNames) clash(parts []string) (RefName, bool) {
 	return RefName{}, false
 }
 
+// Clashes reports whether Git can't store a and b together; a name clashes
+// with itself.
+func Clashes(a, b RefName) bool {
+	k := keptNames{}
+	k.add(a, strings.Split(a.name, "/"))
+	_, ok := k.clash(strings.Split(b.name, "/"))
+	return ok
+}
+
 // foldKey maps each rune to the smallest rune in its simple-fold orbit.
 func foldKey(s string) string {
 	var b strings.Builder

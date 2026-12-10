@@ -71,6 +71,7 @@ So a push never silently discards someone else's work.
 A delete is a push without a value.
 Deleting `{ref}-{checkout ID}` replaces only that entry.
 Pushing a commit to such a conflict name is rejected; merge it instead.
+Pushing a commit to a renamed name is rejected too; see Name clashes.
 
 ## Pushing
 
@@ -93,6 +94,7 @@ The helper only checks what a Git server checks on its side, plus this remote's 
 - a branch must hold a commit;
 - a ref without a namespace, like `refs/stash`, can only be deleted;
 - `HEAD` can't be pushed; the helper sets it on the first push;
+- a pushed name must not clash with a shown name (see Name clashes);
 - a conflict name accepts only deletes;
 - `refs/syncfolder/` is reserved.
 
@@ -102,12 +104,19 @@ If one of these rejects a ref, the whole push is rejected.
 
 Git can't store some pairs of names together.
 Examples: `feature` and `feature/x`, or `Topic` and `topic` on macOS.
-A central server rejects the second push; we only see it afterwards.
+Like a server, the helper rejects a push that clashes with a shown name.
+Deleting that name in the same push is fine.
+It treats case variants as clashes on every system, since some checkouts can't store both.
+
+Concurrent pushes, and the lost changes a copied checkout pushes again, only meet after syncing:
 
 - The older push loses.
 - It gets `-{checkout ID}` on its first name part: `feature-{checkout ID}/x`.
 - If even that clashes, it is not shown.
 - Each rename or drop is reported as a warning.
+
+While the other name is shown, the renamed name and its original accept only deletes.
+To update it, push under another name.
 
 ## Local cache
 

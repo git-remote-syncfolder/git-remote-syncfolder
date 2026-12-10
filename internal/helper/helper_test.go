@@ -344,6 +344,80 @@ func TestCopiedCheckoutTakesNewID(t *testing.T) {
 	}
 }
 
+// TestCopiedCheckoutLostDeleteFreesName: a lost delete pushed again by a
+// copied checkout frees the name for the push that carries it.
+func TestCopiedCheckoutLostDeleteFreesName(t *testing.T) {
+	root := isolate(t)
+	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
+	a := newCheckout(t, filepath.Join(root, "a"), string(f1))
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	gitIn(t, a.dir, "branch", "tmp/a", x)
+	a.mustPush(branch("tmp/a"))
+	id := a.id()
+
+	copyTree(t, a.dir, filepath.Join(root, "a2"))
+	copyTree(t, string(f1), string(f2))
+	a2 := checkout{t, filepath.Join(root, "a2"), string(f2)}
+	gitIn(t, a2.dir, "remote", "set-url", "origin", "syncfolder::"+string(f2))
+	a2.mustPush(pushSpec{"", "refs/heads/tmp/a"})
+
+	// The sync tool lets a's copy of the shared checkout repo win, losing the delete.
+	gitIn(t, a.dir, "branch", "other", x)
+	a.mustPush(branch("other"))
+	os.RemoveAll(f2.Path(id + ".git"))
+	copyTree(t, f1.Path(id+".git"), f2.Path(id+".git"))
+	copyTree(t, string(f1), string(f2))
+
+	a2.mustPush(pushSpec{"refs/heads/main", "refs/heads/tmp"})
+	refs := a2.list()
+	if _, ok := refs["refs/heads/tmp/a"]; ok || refs["refs/heads/tmp"] != x {
+		t.Fatalf("refs = %v, want tmp at %s and no tmp/a", refs, x)
+	}
+}
+
+// TestConflictDeleteKeepsShownClash: deleting a conflict name does not free
+// the shown ref's name for a clashing push.
+func TestConflictDeleteKeepsShownClash(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
+	a.commit("x")
+	b.commit("y")
+
+	// b's session lists before a pushes, so b's push is concurrent.
+	t.Setenv("GIT_DIR", filepath.Join(b.dir, ".git"))
+	hb, err := newHelper("origin", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listForPush(t, hb)
+	t.Setenv("GIT_DIR", filepath.Join(a.dir, ".git"))
+	a.mustPush(branch("main"))
+	t.Setenv("GIT_DIR", filepath.Join(b.dir, ".git"))
+	if err := hb.apply([]pushSpec{branch("main")}); err != nil {
+		t.Fatal(err)
+	}
+	hb.close()
+
+	before := a.list()
+	loser := ""
+	for r := range before {
+		if strings.HasPrefix(r, "refs/heads/main-") {
+			loser = r
+		}
+	}
+	if loser == "" {
+		t.Fatalf("no conflict name: %v", before)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	err = a.push(pushSpec{"", loser}, pushSpec{"refs/heads/main", "refs/heads/main/x"})
+	if err == nil || !strings.Contains(err.Error(), "'refs/heads/main' exists") {
+		t.Fatalf("push hiding main: err = %v, refs = %v", err, a.list())
+	}
+	expectRefs(t, a.list(), before)
+}
+
 // copyTree copies a directory tree, keeping files that already exist.
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
@@ -1154,6 +1228,82 @@ func TestSetHeadSkipsConflictNames(t *testing.T) {
 		t.Fatal(err)
 	} else if ok {
 		t.Fatalf("HEAD set to %s, want none", head)
+	}
+}
+
+// TestClashStatus: a pushed name must be shown as itself and must not hide a
+// clashing shown name, unless the push deletes that name.
+func TestClashStatus(t *testing.T) {
+	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	set := func(ref, value string, replaces ...string) eventlog.Change {
+		return eventlog.Change{Ref: testRef(t, ref), Value: testValue(t, value), Replaces: replaces}
+	}
+	del := func(ref string, replaces ...string) eventlog.Change {
+		return eventlog.Change{Ref: testRef(t, ref), Value: eventlog.DeleteValue(), Replaces: replaces}
+	}
+	for _, tc := range []struct {
+		name    string
+		pre     []eventlog.Event
+		push    eventlog.Event
+		dst     string
+		deleted []string
+		want    string
+	}{
+		{"no clash", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 1, Changes: []eventlog.Change{set("refs/heads/main", c1)}}},
+			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/feature", c1)}}, "refs/heads/feature", nil, ""},
+		{"hides shown", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 1, Changes: []eventlog.Change{set("refs/heads/tmp/a", c1)}}},
+			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1)}}, "refs/heads/tmp", nil, "'refs/heads/tmp/a' exists"},
+		{"case", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 1, Changes: []eventlog.Change{set("refs/heads/Topic", c1)}}},
+			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/topic", c1)}}, "refs/heads/topic", nil, "'refs/heads/Topic' exists"},
+		{"loses tie", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp/a", c1)}}},
+			eventlog.Event{Checkout: "B", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1)}}, "refs/heads/tmp", nil, "'refs/heads/tmp/a' exists"},
+		{"dropped", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp/a", c1), set("refs/heads/tmp-B", c1)}}},
+			eventlog.Event{Checkout: "B", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1)}}, "refs/heads/tmp", nil, "'refs/heads/tmp/a' exists"},
+		{"deletes the clash", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 1, Changes: []eventlog.Change{set("refs/heads/tmp/a", c1)}}},
+			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1), del("refs/heads/tmp/a", "e1")}}, "refs/heads/tmp", []string{"refs/heads/tmp/a"}, ""},
+		{"both new", nil,
+			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1), set("refs/heads/tmp/a", c1)}}, "refs/heads/tmp/a", nil, "'refs/heads/tmp' exists"},
+		{"merge drops conflict name", []eventlog.Event{
+			{ID: "e1", Checkout: "A", Date: 1, Changes: []eventlog.Change{set("refs/heads/main", c1)}},
+			{ID: "e2", Checkout: "B", Date: 1, Changes: []eventlog.Change{set("refs/heads/main", c2)}}},
+			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/main", c1, "e1", "e2")}}, "refs/heads/main", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.push.ID = "pending"
+			pre := combine(t, tc.pre, noAncestry{})
+			post := combine(t, append(slices.Clip(tc.pre), tc.push), noAncestry{})
+			deleted := map[eventlog.RefName]bool{}
+			for _, d := range tc.deleted {
+				deleted[testRef(t, d)] = true
+			}
+			if tc.name == "dropped" && len(post.Dropped) != 1 {
+				t.Fatalf("dropped = %v, want one", post.Dropped)
+			}
+			got := clashStatus(testRef(t, tc.dst), pre, post, deleted)
+			if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+				t.Fatalf("clashStatus = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClashes(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"refs/heads/tmp", "refs/heads/tmp", true},
+		{"refs/heads/tmp", "refs/heads/tmp/a", true},
+		{"refs/heads/tmp/a", "refs/heads/tmp", true},
+		{"refs/heads/Topic", "refs/heads/topic", true},
+		{"refs/heads/Team/x", "refs/heads/team/y", true},
+		{"refs/heads/tmp", "refs/heads/tmp-1/a", false},
+		{"refs/heads/tmp/a", "refs/heads/tmp/b", false},
+		{"refs/heads/tmp", "refs/tags/tmp", false},
+	} {
+		if got := eventlog.Clashes(testRef(t, tc.a), testRef(t, tc.b)); got != tc.want {
+			t.Errorf("Clashes(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
 	}
 }
 

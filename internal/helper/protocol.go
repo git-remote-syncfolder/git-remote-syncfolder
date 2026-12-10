@@ -119,12 +119,26 @@ func folderPath(url string) (string, error) {
 
 // newID gives the checkout a new random ID.
 func (h *helper) newID() error {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	id, err := randomID()
+	if err != nil {
 		return err
 	}
-	h.self = hex.EncodeToString(b)
-	_, err := git.Working.Run("config", "remote."+h.remote+".syncfolderid", h.self)
+	return h.setID(id)
+}
+
+// randomID returns a new random checkout ID.
+func randomID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// setID stores id as the checkout's ID.
+func (h *helper) setID(id string) error {
+	h.self = id
+	_, err := git.Working.Run("config", "remote."+h.remote+".syncfolderid", id)
 	return err
 }
 

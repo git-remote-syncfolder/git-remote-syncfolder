@@ -120,11 +120,18 @@ func (h *helper) apply(specs []pushSpec) error {
 		}
 		return changes[ref]
 	}
+	// Names this push deletes: by spec, which covers conflict names, and below
+	// by change, which covers re-pushed lost deletes. Rejected deletes count
+	// too, as any rejection rejects the whole push.
+	deleted := map[eventlog.RefName]bool{}
 	for i, s := range specs {
 		dst, err := eventlog.ParseRef(s.dst)
 		if err != nil {
 			setStatus(i, err.Error())
 			continue
+		}
+		if s.src == "" {
+			deleted[dst] = true
 		}
 		// HEAD is not advertised for push; Git maps main:HEAD to refs/heads/HEAD.
 		if dst.IsHEAD() || s.src != "" && dst.String() == "refs/heads/HEAD" {
@@ -138,7 +145,11 @@ func (h *helper) apply(specs []pushSpec) error {
 		}
 		if e, ok := v.Names[dst]; ok {
 			if s.src != "" {
-				setStatus(i, fmt.Sprintf("%s is a conflict branch and accepts only deletes; merge it into %s", s.dst, e.Ref))
+				status := fmt.Sprintf("%s is a conflict branch and accepts only deletes; merge it into %s", s.dst, e.Ref)
+				if r := slices.IndexFunc(v.Renamed, func(r eventlog.Rename) bool { return r.Shown == dst }); r >= 0 {
+					status = fmt.Sprintf("%s is the renamed %s (it clashes with %s) and accepts only deletes; push it under another name", s.dst, e.Ref, v.Renamed[r].Kept)
+				}
+				setStatus(i, status)
 				continue
 			}
 			ch := get(e.Ref)
@@ -174,6 +185,50 @@ func (h *helper) apply(specs []pushSpec) error {
 			get(eventlog.Head).Value = value
 		}
 	}
+	ev := eventlog.Event{Checkout: h.self, Date: time.Now().Unix()}
+	ownTip := h.st.ownTip
+	if h.st.split {
+		// A copy re-pushes the changes it lost under a new ID; like concurrent
+		// pushes, their clashes resolve by renaming.
+		lost, err := h.c.log(h.self, "refs/syncfolder/self", "^refs/syncfolder/peers/"+h.self)
+		if err != nil {
+			return err
+		}
+		for _, l := range lost {
+			for _, ch := range l.Changes {
+				if changes[ch.Ref] == nil {
+					changes[ch.Ref] = &ch
+				}
+			}
+		}
+		if ev.Checkout, err = randomID(); err != nil {
+			return err
+		}
+		ownTip = ""
+	}
+	for _, ch := range changes {
+		ev.Changes = append(ev.Changes, *ch)
+	}
+	// The event ID is not known yet; it only orders same-second ties with the
+	// checkout's own entries.
+	pending := ev
+	pending.ID = "pending"
+	post, err := eventlog.Combine(append(slices.Clip(h.st.events), pending), anc)
+	if err != nil {
+		return err
+	}
+	// A delete change frees its ref only if nothing of it stays live; deleting
+	// a conflict name is a delete change on the shown ref too.
+	for _, ch := range ev.Changes {
+		if ch.Value.IsDelete() && len(post.Ref(ch.Ref).Live()) == 0 {
+			deleted[ch.Ref] = true
+		}
+	}
+	for i, s := range specs {
+		if dst, err := eventlog.ParseRef(s.dst); err == nil && s.src != "" && statuses[i] == "" {
+			setStatus(i, clashStatus(dst, v, post, deleted))
+		}
+	}
 	if slices.ContainsFunc(statuses, func(s string) bool { return s != "" }) {
 		for i, status := range statuses {
 			if status == "" {
@@ -185,27 +240,10 @@ func (h *helper) apply(specs []pushSpec) error {
 	if h.dryRun {
 		return nil
 	}
-	ownTip := h.st.ownTip
 	if h.st.split {
-		lost, err := h.c.log(h.self, "refs/syncfolder/self", "^refs/syncfolder/peers/"+h.self)
-		if err != nil {
+		if err := h.setID(ev.Checkout); err != nil {
 			return err
 		}
-		for _, ev := range lost {
-			for _, ch := range ev.Changes {
-				if changes[ch.Ref] == nil {
-					changes[ch.Ref] = &ch
-				}
-			}
-		}
-		if err := h.newID(); err != nil {
-			return err
-		}
-		ownTip = ""
-	}
-	ev := eventlog.Event{Checkout: h.self, Date: time.Now().Unix()}
-	for _, ch := range changes {
-		ev.Changes = append(ev.Changes, *ch)
 	}
 	if err := h.write(c, format, ownTip, ev, anc); err != nil {
 		return err
@@ -219,6 +257,36 @@ func (h *helper) apply(specs []pushSpec) error {
 		warn("push recorded, but refreshing the cache failed: %v", err)
 	}
 	return nil
+}
+
+// clashStatus returns a server's message if pushing dst would not show it
+// under its own name, or would hide a clashing name shown before; deleted
+// names may go.
+func clashStatus(dst eventlog.RefName, pre, post eventlog.View, deleted map[eventlog.RefName]bool) string {
+	msg := func(other eventlog.RefName) string {
+		return fmt.Sprintf("cannot lock ref '%s': '%s' exists; cannot create '%s'", dst, other, dst)
+	}
+	after := post.Values()
+	names := slices.SortedFunc(maps.Keys(pre.Values()), func(x, y eventlog.RefName) int { return strings.Compare(x.String(), y.String()) })
+	for _, name := range names {
+		if _, ok := after[name]; !ok && !deleted[name] && name != dst && eventlog.Clashes(dst, name) {
+			return msg(name)
+		}
+	}
+	if _, ok := post.Refs[dst]; ok {
+		return ""
+	}
+	for _, r := range post.Renamed {
+		if r.Name == dst {
+			return msg(r.Kept)
+		}
+	}
+	for _, c := range post.Dropped {
+		if c.Dropped == dst {
+			return msg(c.Kept)
+		}
+	}
+	return ""
 }
 
 // firstPushHead picks HEAD for the first push: the local HEAD branch if shown,

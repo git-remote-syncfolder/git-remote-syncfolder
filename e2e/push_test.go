@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -660,19 +661,22 @@ func folderSnapshot(t *testing.T, dir string) map[string]string {
 	return m
 }
 
-// setupRenamed returns c, which has a clone of a folder where older lost to
-// newer and is shown as older-<idA>.
+// setupRenamed returns c, which has a clone of a folder where a's older lost
+// to b's concurrent newer and is shown as older-<idA>.
 func setupRenamed(t *testing.T, older, newer string) (w *world, c *machine, x, idA string) {
 	t.Helper()
 	w = newWorld(t)
-	a, c := w.machine("a"), w.machine("c")
+	a, b, c := w.machine("a"), w.machine("b"), w.machine("c")
 	a.init(w, sha1)
 	w.pushCommit(a, "base")
 	x = w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
 	w.git(a.work, "branch", older, x)
 	w.git(a.work, "push", "origin", older)
 	time.Sleep(1100 * time.Millisecond)
-	w.git(a.work, "push", "origin", x+":refs/heads/"+newer)
+	w.git(b.work, "push", "origin", x+":refs/heads/"+newer)
+	w.syncBoth(a.folder, b.folder)
 	idA = w.cfg(a, "remote.origin.syncfolderid")
 	w.sync(a.folder, c.folder)
 	c.clone(w)
@@ -683,8 +687,46 @@ func setupRenamed(t *testing.T, older, newer string) (w *world, c *machine, x, i
 	return w, c, x, idA
 }
 
+// TestVisibleClashRejected: like a server, a push is rejected when its name
+// clashes with a shown ref; deleting the other ref in the same push is fine.
+func TestVisibleClashRejected(t *testing.T) {
+	for _, tc := range []struct{ old, clash string }{
+		{"tmp/a", "tmp"},
+		{"tmp", "tmp/a"},
+		{"Topic", "topic"},
+	} {
+		t.Run(tc.old+" then "+tc.clash, func(t *testing.T) {
+			w := newWorld(t)
+			a := w.machine("a")
+			a.init(w, sha1)
+			x := w.pushCommit(a, "x")
+			w.git(a.work, "push", "origin", x+":refs/heads/"+tc.old)
+			before, refs := w.logTip(a), w.lsRemote("", "syncfolder::"+a.folder)
+			out, err := w.run(a.work, "git", "push", "--porcelain", "origin", x+":refs/heads/"+tc.clash)
+			if err == nil {
+				t.Fatalf("clashing push succeeded:\n%s", out)
+			}
+			if !strings.Contains(out, "'refs/heads/"+tc.old+"' exists") {
+				t.Fatalf("push did not name the clash:\n%s", out)
+			}
+			if w.logTip(a) != before {
+				t.Fatal("rejected push recorded an event")
+			}
+			if got := w.lsRemote("", "syncfolder::"+a.folder); !maps.Equal(got, refs) {
+				t.Fatalf("refs = %v, want %v", got, refs)
+			}
+			w.git(a.work, "push", "origin", ":refs/heads/"+tc.old, x+":refs/heads/"+tc.clash)
+			got := w.lsRemote("", "syncfolder::"+a.folder)
+			if _, ok := got["refs/heads/"+tc.old]; ok || got["refs/heads/"+tc.clash] != x {
+				t.Fatalf("delete and create in one push: %v", got)
+			}
+		})
+	}
+}
+
 // TestPushToRenamedOriginal: a push to the original name of a shown renamed
-// ref still gets Git's non-fast-forward check.
+// ref still gets Git's non-fast-forward check, is rejected where it would
+// hide the ref it clashes with, and can delete it.
 func TestPushToRenamedOriginal(t *testing.T) {
 	t.Run("D/F non-fast-forward", func(t *testing.T) {
 		w, c, x, idA := setupRenamed(t, "feature", "feature/x")
@@ -706,42 +748,35 @@ func TestPushToRenamedOriginal(t *testing.T) {
 			t.Fatalf("rejected push discarded an entry: %v", refs)
 		}
 	})
-	t.Run("D/F fast-forward", func(t *testing.T) {
-		w, c, x, _ := setupRenamed(t, "feature", "feature/x")
-		time.Sleep(1100 * time.Millisecond)
-		w.git(c.work, "checkout", "-q", "-b", "feature", x)
-		z := w.commit(c, "z")
-		out, err := w.run(c.work, "git", "push", "origin", "feature")
-		// Git's local refs/remotes update may fail on the D/F clash; it heals
-		// on the next fetch.
-		if err != nil {
-			t.Fatalf("push failed: %v\n%s", err, out)
-		}
-		if got := w.lsRemote("", "syncfolder::"+c.folder)["refs/heads/feature"]; got != z {
-			t.Fatalf("feature = %s, want %s", got, z)
-		}
-		if strings.Contains(w.logMessage(c), ", force") {
-			t.Fatalf("fast-forward recorded as force:\n%s", w.logMessage(c))
-		}
-	})
-	t.Run("case fast-forward", func(t *testing.T) {
-		w, c, x, _ := setupRenamed(t, "Topic", "topic")
-		time.Sleep(1100 * time.Millisecond)
-		w.git(c.work, "checkout", "-q", "-b", "Topic", x)
-		z := w.commit(c, "z")
-		out, err := w.run(c.work, "git", "push", "origin", "Topic")
-		// Git's local refs/remotes update may fail on the case clash; it heals
-		// on the next fetch.
-		if err != nil {
-			t.Fatalf("push failed: %v\n%s", err, out)
-		}
-		if got := w.lsRemote("", "syncfolder::"+c.folder)["refs/heads/Topic"]; got != z {
-			t.Fatalf("Topic = %s, want %s", got, z)
-		}
-		if strings.Contains(w.logMessage(c), ", force") {
-			t.Fatalf("fast-forward recorded as force:\n%s", w.logMessage(c))
-		}
-	})
+	for _, pair := range [][2]string{{"feature", "feature/x"}, {"Topic", "topic"}} {
+		older, newer := pair[0], pair[1]
+		t.Run(older+" fast-forward rejected", func(t *testing.T) {
+			w, c, x, idA := setupRenamed(t, older, newer)
+			w.git(c.work, "checkout", "-q", "-b", older, x)
+			z := w.commit(c, "z")
+			before, refs := w.logTip(c), w.lsRemote("", "syncfolder::"+c.folder)
+			out, err := w.run(c.work, "git", "push", "origin", older)
+			if err == nil || !strings.Contains(out, "'refs/heads/"+newer+"' exists") {
+				t.Fatalf("push hiding %s was not rejected: %v\n%s", newer, err, out)
+			}
+			renamed := "refs/heads/" + older + "-" + idA
+			out, err = w.run(c.work, "git", "push", "origin", z+":"+renamed)
+			if err == nil || !strings.Contains(out, "push it under another name") {
+				t.Fatalf("push to the renamed name was not rejected: %v\n%s", err, out)
+			}
+			if w.logTip(c) != before {
+				t.Fatal("rejected push recorded an event")
+			}
+			if got := w.lsRemote("", "syncfolder::"+c.folder); !maps.Equal(got, refs) {
+				t.Fatalf("refs = %v, want %v", got, refs)
+			}
+			w.git(c.work, "push", "origin", ":refs/heads/"+older)
+			refs = w.lsRemote("", "syncfolder::"+c.folder)
+			if _, ok := refs[renamed]; ok || refs["refs/heads/"+newer] != x {
+				t.Fatalf("deleting %s: %v", older, refs)
+			}
+		})
+	}
 	t.Run("case non-fast-forward", func(t *testing.T) {
 		w, c, x, idA := setupRenamed(t, "Topic", "topic")
 		w.git(c.work, "checkout", "-q", "-b", "Topic", x+"~1")
