@@ -44,10 +44,16 @@ Clone it on another machine, once the folder has synced:
 
 Then use Git as usual: `git fetch`, `git pull` and `git push`.
 
-To see the state of the remote with each checkout's newest push, run this in a checkout, with the
-remote's name:
+To list the remote's refs with who pushed them and when, and why conflict and renamed names exist:
 
-    git-remote-syncfolder --status origin
+    git-remote-syncfolder --status [{remote}]
+
+To show the pushes of all checkouts with `git log`, newest first (options like `--oneline` are passed on):
+
+    git-remote-syncfolder --log [{remote}] [{git log options}]
+
+Both run in a checkout, show the state of the last fetch or push, and change nothing. If the
+checkout has no unique syncfolder remote, you have to name it explicitly.
 
 ## Requirements
 

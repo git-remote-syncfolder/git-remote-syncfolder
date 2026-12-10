@@ -2,8 +2,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/helper"
@@ -22,11 +24,18 @@ func main() {
 		fatal(err)
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "--status" {
-		if len(os.Args) != 3 {
-			fmt.Fprintln(os.Stderr, "usage: git-remote-syncfolder --status {remote}")
-			os.Exit(1)
+		if err := helper.Status(os.Args[2:]); err != nil {
+			fatal(err)
 		}
-		if err := helper.Status(os.Args[2]); err != nil {
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "--log" {
+		if err := helper.Log(os.Args[2:]); err != nil {
+			// git log has reported its own failure.
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				os.Exit(exit.ExitCode())
+			}
 			fatal(err)
 		}
 		return

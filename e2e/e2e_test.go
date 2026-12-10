@@ -1820,71 +1820,68 @@ func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
 	}
 }
 
-// TestStatus: --status shows each checkout's newest push, oldest first.
+// TestStatus: --status shows the refs of the last fetch, who pushed them and
+// why conflict names exist, finds the remote like --log, and changes nothing.
 func TestStatus(t *testing.T) {
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
-	x := w.pushCommit(a, "x")
+	w.pushCommit(a, "x")
 	w.sync(a.folder, b.folder)
 	b.clone(w)
-
-	// b's newest push is a delete, later than a's push of x.
-	time.Sleep(1100 * time.Millisecond)
+	y := w.pushCommit(a, "y")
 	z := w.pushCommit(b, "z")
-	w.git(b.work, "branch", "gone", z)
-	w.git(b.work, "push", "origin", "gone")
-	time.Sleep(1100 * time.Millisecond)
-	w.git(b.work, "push", "origin", "--delete", "gone")
-	w.syncBoth(a.folder, b.folder)
+	_, _, winnerCommit, loserCommit, loserID := conflictParts(w, a, b, y, z)
 
-	before := w.localConfig(a.work)
-	out, err := w.run(a.work, "git-remote-syncfolder", "--status", "origin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after := w.localConfig(a.work); after != before {
-		t.Errorf("--status changed the local config:\n%s\nvs\n%s", before, after)
-	}
+	// A push a has not fetched yet is not shown.
+	w.git(b.work, "push", "origin", "main:late")
+	w.sync(b.folder, a.folder)
+
 	id := w.cfg(a, "remote.origin.syncfolderid")
-	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n\n"
-	if !strings.HasPrefix(out, header) {
-		t.Fatalf("status header:\n%q\nwant prefix %q", out, header)
-	}
-	host, err := os.Hostname()
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := func(m *machine) string {
-		dir, err := filepath.EvalSymlinks(m.work)
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n" +
+		"as of the last fetch or push; git fetch origin updates it\n\n"
+	before := snapshot(t, a.work) + snapshot(t, a.folder)
+	for _, args := range [][]string{{"--status"}, {"--status", "origin"}} {
+		out, err := w.run(a.work, "git-remote-syncfolder", args...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return host + ":" + dir
-	}
-	// Only the newest push of each checkout is shown, a's before b's.
-	for _, n := range []string{name(a), name(b)} {
-		if c := strings.Count(out, n); c != 1 {
-			t.Errorf("%q appears %d times:\n%s", n, c, out)
+		if !strings.HasPrefix(out, header) {
+			t.Fatalf("%v header:\n%q\nwant prefix %q", args, out, header)
+		}
+		for _, want := range []*regexp.Regexp{
+			regexp.MustCompile(`(?m)^HEAD -> main$`),
+			regexp.MustCompile(`(?m)^main +` + winnerCommit[:7] + ` `),
+			regexp.MustCompile(`(?m)^    diverged: this push wins over main-` + loserID + `$`),
+			regexp.MustCompile(`(?m)^main-` + loserID + ` +` + loserCommit[:7] + ` `),
+			regexp.MustCompile(`(?m)^    diverged from main: merge it into main, then delete it$`),
+		} {
+			if !want.MatchString(out) {
+				t.Errorf("%v: missing %s:\n%s", args, want, out)
+			}
+		}
+		if strings.Contains(out, "late") {
+			t.Errorf("%v: shows the unfetched push:\n%s", args, out)
 		}
 	}
-	if strings.Index(out, name(a)) > strings.Index(out, name(b)) {
-		t.Errorf("newest pushes are not oldest first:\n%s", out)
-	}
-	if !strings.Contains(out, "refs/heads/main updated to "+x) {
-		t.Errorf("a's change line missing:\n%s", out)
-	}
-	if !regexp.MustCompile(`refs/heads/gone deleted, replaces [0-9a-f]+`).MatchString(out) {
-		t.Errorf("b's delete line missing:\n%s", out)
-	}
-	if strings.Contains(out, z) {
-		t.Errorf("b's earlier push is shown:\n%s", out)
+	if after := snapshot(t, a.work) + snapshot(t, a.folder); after != before {
+		t.Errorf("--status changed files:\n%s\nvs\n%s", before, after)
 	}
 
-	// The remote name is required.
+	// Only a remote name may follow.
+	if out, err := w.run(a.work, "git-remote-syncfolder", "--status", "origin", "x"); err == nil ||
+		!strings.Contains(out, "usage: git-remote-syncfolder --status [{remote}]") {
+		t.Fatalf("--status with two arguments: %v, %s", err, out)
+	}
+	w.git(a.work, "remote", "add", "backup", "syncfolder::"+a.folder)
 	if out, err := w.run(a.work, "git-remote-syncfolder", "--status"); err == nil ||
-		!strings.Contains(out, "usage: git-remote-syncfolder --status {remote}") {
-		t.Fatalf("--status without a remote: %v, %s", err, out)
+		!strings.Contains(out, "several syncfolder remotes: backup, origin") {
+		t.Fatalf("--status with two syncfolder remotes: %v, %s", err, out)
+	}
+	w.git(a.work, "config", "remote.backup.syncfolderid", strings.Repeat("0", 32))
+	if out, err := w.run(a.work, "git-remote-syncfolder", "--status", "backup"); err == nil ||
+		!strings.Contains(out, "run git fetch backup first") {
+		t.Fatalf("--status without a cache: %v, %s", err, out)
 	}
 
 	// A remote that is not a syncfolder remote is refused.
@@ -1924,6 +1921,116 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+// snapshot lists every file under dir with its size and modification time.
+func snapshot(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// TestLog: --log runs git log on the cached push logs of all checkouts,
+// forwards git log options, and changes nothing.
+func TestLog(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	time.Sleep(1100 * time.Millisecond) // push dates have whole seconds
+	y := w.pushCommit(b, "y")
+	w.sync(b.folder, a.folder)
+	w.git(a.work, "fetch", "-q")
+
+	// A push a has not fetched yet stays out of the log.
+	z := w.pushCommit(b, "z")
+	w.sync(b.folder, a.folder)
+
+	before := snapshot(t, a.work) + snapshot(t, a.folder)
+	for _, args := range [][]string{{"--log"}, {"--log", "origin"}} {
+		out, err := w.run(a.work, "git-remote-syncfolder", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"refs/heads/main updated to " + x, "refs/heads/main updated to " + y, "Author: "} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%v: missing %q:\n%s", args, want, out)
+			}
+		}
+		if strings.Contains(out, z) {
+			t.Errorf("%v: shows the unfetched push:\n%s", args, out)
+		}
+		if strings.Index(out, y) > strings.Index(out, x) {
+			t.Errorf("%v: not newest first:\n%s", args, out)
+		}
+	}
+	if after := snapshot(t, a.work) + snapshot(t, a.folder); after != before {
+		t.Errorf("--log changed files:\n%s\nvs\n%s", before, after)
+	}
+
+	// Options go to git log, with or without the remote.
+	for _, args := range [][]string{{"--log", "-1", "--format=%s"}, {"--log", "origin", "-1", "--format=%s"}} {
+		out, err := w.run(a.work, "git-remote-syncfolder", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(out); !strings.HasPrefix(got, "refs/heads/main updated to "+y+", replaces ") || strings.Contains(got, "\n") {
+			t.Errorf("%v = %q", args, got)
+		}
+	}
+	// A failing git log fails the command.
+	if out, err := w.run(a.work, "git-remote-syncfolder", "--log", "--no-such-option"); err == nil {
+		t.Errorf("bad option accepted:\n%s", out)
+	}
+
+	// Several syncfolder remotes need a name; other remotes don't count.
+	w.git(a.work, "remote", "add", "plain", "https://example.com/repo.git")
+	if _, err := w.run(a.work, "git-remote-syncfolder", "--log"); err != nil {
+		t.Errorf("--log with one syncfolder remote among others: %v", err)
+	}
+	w.git(a.work, "remote", "add", "backup", "syncfolder::"+a.folder+"-backup")
+	if out, err := w.run(a.work, "git-remote-syncfolder", "--log"); err == nil ||
+		!strings.Contains(out, "several syncfolder remotes: backup, origin") {
+		t.Fatalf("--log with two syncfolder remotes: %v, %s", err, out)
+	}
+	if out, err := w.run(a.work, "git-remote-syncfolder", "--log", "plain"); err == nil ||
+		!strings.Contains(out, "not a syncfolder") {
+		t.Fatalf("--log of a non-syncfolder remote: %v, %s", err, out)
+	}
+
+	// A remote never fetched has no cached log yet.
+	w.git(a.work, "config", "remote.backup.syncfolderid", strings.Repeat("0", 32))
+	if out, err := w.run(a.work, "git-remote-syncfolder", "--log", "backup"); err == nil ||
+		!strings.Contains(out, "run git fetch backup first") {
+		t.Fatalf("--log without a cache: %v, %s", err, out)
+	}
+
+	// No syncfolder remote at all.
+	c := w.machine("c")
+	if err := os.MkdirAll(c.work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.git(c.work, "init")
+	if out, err := w.run(c.work, "git-remote-syncfolder", "--log"); err == nil ||
+		!strings.Contains(out, "no syncfolder remote") {
+		t.Fatalf("--log without a syncfolder remote: %v, %s", err, out)
+	}
+}
+
 // TestStatusRelativeURL: a relative URL resolves against the worktree root,
 // even when --status runs from a subdirectory.
 func TestStatusRelativeURL(t *testing.T) {
@@ -1942,12 +2049,13 @@ func TestStatusRelativeURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := w.cfg(a, "remote.origin.syncfolderid")
-	header := "origin  syncfolder::../folder  (this checkout: " + id[:7] + "..)\n\n"
+	header := "origin  syncfolder::../folder  (this checkout: " + id[:7] + "..)\n" +
+		"as of the last fetch or push; git fetch origin updates it\n\n"
 	if !strings.HasPrefix(out, header) {
 		t.Fatalf("status header:\n%q\nwant prefix %q", out, header)
 	}
-	if !strings.Contains(out, "refs/heads/main updated to "+x) {
-		t.Errorf("change line missing:\n%s", out)
+	if !regexp.MustCompile(`(?m)^main +` + x[:7] + ` `).MatchString(out) {
+		t.Errorf("main missing:\n%s", out)
 	}
 }
 
@@ -1965,12 +2073,13 @@ func TestStatusInsteadOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := w.cfg(a, "remote.origin.syncfolderid")
-	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n\n"
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n" +
+		"as of the last fetch or push; git fetch origin updates it\n\n"
 	if !strings.HasPrefix(out, header) {
 		t.Fatalf("status header:\n%q\nwant prefix %q", out, header)
 	}
-	if !strings.Contains(out, "refs/heads/main updated to "+x) {
-		t.Errorf("change line missing:\n%s", out)
+	if !regexp.MustCompile(`(?m)^main +` + x[:7] + ` `).MatchString(out) {
+		t.Errorf("main missing:\n%s", out)
 	}
 }
 
@@ -1994,12 +2103,22 @@ func TestStatusMissingFolder(t *testing.T) {
 	if after := w.localConfig(a.work); after != beforeMissingFolder {
 		t.Errorf("--status changed the local config:\n%s\nvs\n%s", beforeMissingFolder, after)
 	}
-	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n\n"
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n" +
+		"as of the last fetch or push; git fetch origin updates it\n\n"
 	if stdout != header {
 		t.Fatalf("stdout = %q, want header only %q", stdout, header)
 	}
 	if !strings.Contains(stderr, "does not exist yet; the first push creates it") {
 		t.Fatalf("missing warning: %q", stderr)
+	}
+
+	// A folder that exists without a marker is refused, as by a fetch, with no partial output.
+	if err := os.MkdirAll(a.folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err = w.runSplit(a.work, "git-remote-syncfolder", "--status", "origin")
+	if err == nil || stdout != "" || !strings.Contains(stderr, "is not a git-remote-syncfolder folder") {
+		t.Fatalf("--status of a foreign folder: %v, stdout %q, stderr %q", err, stdout, stderr)
 	}
 }
 

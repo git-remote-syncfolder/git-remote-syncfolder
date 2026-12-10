@@ -852,6 +852,84 @@ func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
 	}
 }
 
+// commitsExcept is noAncestry where the given values are not commits.
+type commitsExcept struct {
+	noAncestry
+	not eventlog.OID
+}
+
+func (c commitsExcept) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
+	res, _ := c.noAncestry.Commits(ids)
+	res[c.not] = false
+	return res, nil
+}
+
+// TestPrintStatus: every shown ref says who pushed it, and each one that is not
+// a plain push says why it exists; hidden refs say why they are hidden.
+func TestPrintStatus(t *testing.T) {
+	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	c1, c2, tree := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	ch := func(ref, value string) eventlog.Change {
+		return eventlog.Change{Ref: testRef(t, ref), Value: testValue(t, value)}
+	}
+	events := []eventlog.Event{
+		{ID: "e1", Checkout: idA, Name: "hostA:/a\x1b", Date: 100, Changes: []eventlog.Change{
+			ch("HEAD", "refs/heads/main"), ch("refs/heads/main", c1), ch("refs/heads/b/b", c1)}},
+		{ID: "e2", Checkout: idB, Date: 200, Changes: []eventlog.Change{
+			ch("refs/heads/main", c2), ch("refs/heads/b", c1), ch("refs/heads/t", tree)}},
+	}
+	oid, err := eventlog.ParseOID(tree, "sha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	printStatus(&b, combine(t, events, commitsExcept{not: oid}), idA)
+	date := func(d int64) string { return time.Unix(d, 0).Format("2006-01-02 15:04") }
+	width := len("main-" + idA)
+	row := func(name, value string, d int64, by string) string {
+		return name + strings.Repeat(" ", width-len(name)) + "  " + value + "  " + date(d) + "  " + by + "\n"
+	}
+	want := "HEAD -> main\n" +
+		row("b", "1111111", 200, idB) +
+		row("b-"+idA+"/b", "1111111", 100, "hostA:/a? (this checkout)") +
+		"    renamed: b/b clashes with b, a newer push; delete it or push it under another name\n" +
+		row("main", "2222222", 200, idB) +
+		"    diverged: this push wins over main-" + idA + "\n" +
+		row("main-"+idA, "1111111", 100, "hostA:/a? (this checkout)") +
+		"    diverged from main: merge it into main, then delete it\n" +
+		"\nnot shown:\n" +
+		"  refs/heads/t: it holds a non-commit, which a server would reject\n"
+	if got := b.String(); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestPrintStatusRenamedWinner: a conflict name of a renamed winner points at
+// the shown name, since the renamed one accepts no merge.
+func TestPrintStatusRenamedWinner(t *testing.T) {
+	idA, idB, idC := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
+	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	ch := func(ref, value string) []eventlog.Change {
+		return []eventlog.Change{{Ref: testRef(t, ref), Value: testValue(t, value)}}
+	}
+	events := []eventlog.Event{
+		{ID: "e1", Checkout: idA, Date: 100, Changes: ch("refs/heads/b/b", c1)},
+		{ID: "e2", Checkout: idC, Date: 200, Changes: ch("refs/heads/b/b", c2)},
+		{ID: "e3", Checkout: idB, Date: 300, Changes: ch("refs/heads/b", c1)},
+	}
+	var b strings.Builder
+	printStatus(&b, combine(t, events, noAncestry{}), idB)
+	out := b.String()
+	for _, want := range []string{
+		"\n    diverged: this push wins over b-" + idA + "/b-" + idA + "\n    renamed: b/b clashes with b, a newer push; delete it or push it under another name\n",
+		"\n    diverged from b/b, which is shown as b-" + idC + "/b\n    renamed: b/b-" + idA + " clashes with b, a newer push; delete it or push it under another name\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
 // TestCacheMigratesPeerLogs: a cache of an older version keeps its logs, now
 // under refs/syncfolder/logs/.
 func TestCacheMigratesPeerLogs(t *testing.T) {
@@ -969,44 +1047,6 @@ func TestSanitize(t *testing.T) {
 	}
 	if !strings.Contains(got, "ü") {
 		t.Errorf("Sanitize(%q) = %q dropped normal Unicode", in, got)
-	}
-}
-
-func TestPrintLogSanitizes(t *testing.T) {
-	root := isolate(t)
-	repo := filepath.Join(root, "cache")
-	gitIn(t, root, "init", "-q", "--bare", repo)
-	g := git.Bare(repo)
-	tree, err := g.Run("mktree")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := "0123456789abcdef0123456789abcdef"
-	e := g.With("GIT_AUTHOR_NAME=evil\x1b[2J:", "GIT_AUTHOR_EMAIL="+id,
-		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=evil",
-		"GIT_COMMITTER_EMAIL="+id, "GIT_COMMITTER_DATE=1760000000 +0000")
-	commit, err := e.Pipe("refs/heads/main updated to \x1b[31m\n", "commit-tree", tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Run("update-ref", logsPrefix+id, commit); err != nil {
-		t.Fatal(err)
-	}
-
-	var b strings.Builder
-	if err := printLog(&b, &cache{Repo: g}); err != nil {
-		t.Fatal(err)
-	}
-	out := b.String()
-	for _, bad := range []string{"\x1b", "\x07"} {
-		if strings.Contains(out, bad) {
-			t.Fatalf("log contains %q:\n%q", bad, out)
-		}
-	}
-	for _, want := range []string{"0123456..", "refs/heads/main"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("log missing %q:\n%s", want, out)
-		}
 	}
 }
 
