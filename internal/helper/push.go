@@ -105,84 +105,17 @@ func (h *helper) apply(specs []pushSpec) error {
 	}
 	c := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects)
 	anc, v := git.NewAncestry(c), h.st.view
-	advertised := v.Values()
-	head, _ := git.Working.Run("symbolic-ref", "-q", "HEAD")
-	changes := map[eventlog.RefName]*eventlog.Change{}
-	statuses := make([]string, len(specs))
-	setStatus := func(i int, status string) {
-		if status != "" {
-			statuses[i] = status
-		}
+	changes, statuses, deleted, err := h.changesFor(specs, v, anc, format)
+	if err != nil {
+		return err
 	}
-	get := func(ref eventlog.RefName) *eventlog.Change {
-		if changes[ref] == nil {
-			changes[ref] = &eventlog.Change{Ref: ref, Value: eventlog.DeleteValue()}
-		}
-		return changes[ref]
-	}
-	// Names this push deletes: by spec, which covers conflict names, and below
-	// by change, which covers re-pushed lost deletes. Rejected deletes count
-	// too, as any rejection rejects the whole push.
-	deleted := map[eventlog.RefName]bool{}
-	for i, s := range specs {
-		dst, err := eventlog.ParseRef(s.dst)
-		if err != nil {
-			setStatus(i, err.Error())
-			continue
-		}
-		if s.src == "" {
-			deleted[dst] = true
-		}
-		// HEAD is not advertised for push; Git maps main:HEAD to refs/heads/HEAD.
-		if dst.IsHEAD() || s.src != "" && dst.String() == "refs/heads/HEAD" {
-			setStatus(i, headPush)
-			continue
-		}
-		// receive-pack allows one-level names such as refs/stash only for deletes.
-		if s.src != "" && !strings.Contains(strings.TrimPrefix(dst.String(), "refs/"), "/") {
-			setStatus(i, funnyRefname)
-			continue
-		}
-		if e, ok := v.Names[dst]; ok {
-			if s.src != "" {
-				status := fmt.Sprintf("%s is a conflict branch and accepts only deletes; merge it into %s", s.dst, e.Ref)
-				if r := slices.IndexFunc(v.Renamed, func(r eventlog.Rename) bool { return r.Shown == dst }); r >= 0 {
-					status = fmt.Sprintf("%s is the renamed %s (it clashes with %s) and accepts only deletes; push it under another name", s.dst, e.Ref, v.Renamed[r].Kept)
-				}
-				setStatus(i, status)
-				continue
-			}
-			ch := get(e.Ref)
-			ch.Replaces = append(ch.Replaces, e.ID)
-			continue
-		}
-		ch := get(dst)
-		if s.src != "" {
-			raw, err := git.Working.Run("rev-parse", "--verify", s.src)
-			if err != nil {
-				return err
-			}
-			if ch.Value, err = eventlog.ParseValue(raw, format); err != nil {
-				return err
-			}
-			if oid, ok := ch.Value.OID(); ok && dst.IsBranch() {
-				typ, err := git.Working.Run("cat-file", "-t", oid.String())
-				if err != nil {
-					return err
-				}
-				if typ != "commit" {
-					setStatus(i, nonCommit)
-					continue
-				}
-			}
-		}
-		rv := v.Ref(dst)
-		ch.Rewrite = rv.Rewrite(ch.Value, anc)
-		ch.Replaces = append(ch.Replaces, rv.Replaces(ch.Value, h.self, anc)...)
-	}
-	if _, hasHead := advertised[eventlog.Head]; !hasHead {
+	if _, hasHead := v.Values()[eventlog.Head]; !hasHead {
+		head, _ := git.Working.Run("symbolic-ref", "-q", "HEAD")
 		if value, ok := firstPushHead(head, v, changes, specs, format); ok {
-			get(eventlog.Head).Value = value
+			// Like any pushed ref, it replaces the entries it has seen.
+			ch := change(changes, eventlog.Head)
+			ch.Value = value
+			ch.Replaces = v.Ref(eventlog.Head).Replaces(value, h.self, anc)
 		}
 	}
 	ev := eventlog.Event{Checkout: h.self, Date: time.Now().Unix()}
@@ -209,8 +142,10 @@ func (h *helper) apply(specs []pushSpec) error {
 	for _, ch := range changes {
 		ev.Changes = append(ev.Changes, *ch)
 	}
-	// The event ID is not known yet; it only orders same-second ties with the
-	// checkout's own entries.
+	// The event ID is not known yet. It only breaks same-second ties within
+	// this checkout: its own entries of a pushed ref are replaced, and a tie
+	// between clashing names makes "pending" lose and the push be rejected, so
+	// an accepted push has the same view under its real ID.
 	pending := ev
 	pending.ID = "pending"
 	post := eventlog.Combine(append(slices.Clip(h.st.events), pending), anc)
@@ -223,7 +158,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	}
 	for i, s := range specs {
 		if dst, err := eventlog.ParseRef(s.dst); err == nil && s.src != "" && statuses[i] == "" {
-			setStatus(i, clashStatus(dst, v, post, deleted))
+			statuses[i] = clashStatus(dst, v, post, deleted)
 		}
 	}
 	if slices.ContainsFunc(statuses, func(s string) bool { return s != "" }) {
@@ -237,13 +172,92 @@ func (h *helper) apply(specs []pushSpec) error {
 	if h.dryRun {
 		return nil
 	}
+	return h.record(c, format, ownTip, ev, post)
+}
+
+// changesFor turns the specs into one change per ref, with each spec's
+// rejection status or "", and the names the specs delete. Rejected deletes
+// count too, as any rejection rejects the whole push.
+func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ancestry, format string) (map[eventlog.RefName]*eventlog.Change, []string, map[eventlog.RefName]bool, error) {
+	changes := map[eventlog.RefName]*eventlog.Change{}
+	statuses := make([]string, len(specs))
+	deleted := map[eventlog.RefName]bool{}
+	for i, s := range specs {
+		dst, err := eventlog.ParseRef(s.dst)
+		if err != nil {
+			statuses[i] = err.Error()
+			continue
+		}
+		if s.src == "" {
+			deleted[dst] = true
+		}
+		// HEAD is not advertised for push; Git maps main:HEAD to refs/heads/HEAD.
+		if dst.IsHEAD() || s.src != "" && dst.String() == "refs/heads/HEAD" {
+			statuses[i] = headPush
+			continue
+		}
+		// receive-pack allows one-level names such as refs/stash only for deletes.
+		if s.src != "" && !strings.Contains(strings.TrimPrefix(dst.String(), "refs/"), "/") {
+			statuses[i] = funnyRefname
+			continue
+		}
+		if e, ok := v.Names[dst]; ok {
+			if s.src != "" {
+				statuses[i] = fmt.Sprintf("%s is a conflict branch and accepts only deletes; merge it into %s", s.dst, e.Ref)
+				if r := slices.IndexFunc(v.Renamed, func(r eventlog.Rename) bool { return r.Shown == dst }); r >= 0 {
+					statuses[i] = fmt.Sprintf("%s is the renamed %s (it clashes with %s) and accepts only deletes; push it under another name", s.dst, e.Ref, v.Renamed[r].Kept)
+				}
+				continue
+			}
+			ch := change(changes, e.Ref)
+			ch.Replaces = append(ch.Replaces, e.ID)
+			continue
+		}
+		ch := change(changes, dst)
+		if s.src != "" {
+			raw, err := git.Working.Run("rev-parse", "--verify", s.src)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if ch.Value, err = eventlog.ParseValue(raw, format); err != nil {
+				return nil, nil, nil, err
+			}
+			if oid, ok := ch.Value.OID(); ok && dst.IsBranch() {
+				typ, err := git.Working.Run("cat-file", "-t", oid.String())
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				if typ != "commit" {
+					statuses[i] = nonCommit
+					continue
+				}
+			}
+		}
+		rv := v.Ref(dst)
+		ch.Rewrite = rv.Rewrite(ch.Value, anc)
+		ch.Replaces = append(ch.Replaces, rv.Replaces(ch.Value, h.self, anc)...)
+	}
+	return changes, statuses, deleted, nil
+}
+
+// change returns the change of ref, a delete until set.
+func change(changes map[eventlog.RefName]*eventlog.Change, ref eventlog.RefName) *eventlog.Change {
+	if changes[ref] == nil {
+		changes[ref] = &eventlog.Change{Ref: ref, Value: eventlog.DeleteValue()}
+	}
+	return changes[ref]
+}
+
+// record writes the accepted event with its view post, takes a copied
+// checkout's new ID once that succeeded, and refreshes the cache.
+func (h *helper) record(c git.Repo, format, ownTip string, ev eventlog.Event, post eventlog.View) error {
 	old := h.self
 	if h.st.split {
 		// The new ID names the checkout repo that write creates, but it is
 		// stored only once the push is recorded, so a failure keeps the old one.
 		h.self = ev.Checkout
 	}
-	if err := h.write(c, format, ownTip, ev, anc); err != nil {
+	if err := h.write(c, format, ownTip, ev, post); err != nil {
 		h.self = old
 		return err
 	}
@@ -335,9 +349,9 @@ func firstPushHead(head string, v eventlog.View, changes map[eventlog.RefName]*e
 }
 
 // write stores the objects of ev, commits it on ownTip and sets the own
-// checkout repo's log and plain refs in one transaction; if that fails, the
-// log alone, then each plain ref that can be stored.
-func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, anc eventlog.Ancestry) error {
+// checkout repo's log and plain refs to post in one transaction; if that
+// fails, the log alone, then each plain ref that can be stored.
+func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, post eventlog.View) error {
 	if err := h.f.Create(format); err != nil {
 		return err
 	}
@@ -365,7 +379,6 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, anc
 	if ev.ID, err = g.Pipe(eventlog.Format(ev.Changes), args...); err != nil {
 		return err
 	}
-	post := eventlog.Combine(append(slices.Clip(h.st.events), ev), anc)
 	want := post.Values()
 	for name := range post.Names {
 		delete(want, name)

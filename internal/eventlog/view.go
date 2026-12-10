@@ -46,6 +46,7 @@ type Rename struct {
 type Ignored struct {
 	Ref    RefName
 	Reason string
+	view   RefView
 }
 
 // View is the combined view of all logs: each ref, the conflict names of the
@@ -59,11 +60,16 @@ type View struct {
 	Ignored []Ignored
 }
 
-// Ref returns the view of a shown ref or of its renamed, dropped or original
-// name.
+// Ref returns the view of a shown ref, of its renamed, dropped or original
+// name, or of a HEAD that is not shown.
 func (v View) Ref(name RefName) RefView {
 	if rv, ok := v.Refs[name]; ok {
 		return rv
+	}
+	for _, ig := range v.Ignored {
+		if ig.Ref == name {
+			return ig.view
+		}
 	}
 	for _, r := range v.Renamed {
 		if r.Name == name {
@@ -180,7 +186,7 @@ func Combine(events []Event, a Ancestry) View {
 		if len(v.Ref(ref).Live()) > 0 {
 			continue
 		}
-		v.Ignored = append(v.Ignored, Ignored{ref, reason})
+		v.Ignored = append(v.Ignored, Ignored{Ref: ref, Reason: reason})
 	}
 	slices.SortFunc(v.Ignored, func(x, y Ignored) int { return strings.Compare(x.Ref.name, y.Ref.name) })
 	return v
@@ -231,7 +237,7 @@ func settle(candidates []candidate) View {
 		if target, ok := head.live[0].Value.Ref(); ok {
 			if _, shown := v.Refs[target]; !shown {
 				delete(v.Refs, Head)
-				v.Ignored = append(v.Ignored, Ignored{Head, "HEAD points to " + target.String() + ", which is not shown"})
+				v.Ignored = append(v.Ignored, Ignored{Head, "HEAD points to " + target.String() + ", which is not shown", head})
 			}
 		}
 	}

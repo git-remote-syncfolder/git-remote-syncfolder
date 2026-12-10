@@ -3,9 +3,11 @@ package helper
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
@@ -92,6 +94,45 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectRefs(t, b.list(), want)
+}
+
+// TestFirstPushHeadReplacesOwnHead: the HEAD a push sets replaces the
+// checkout's earlier HEAD entries like any pushed ref, so a same-second tie
+// cannot let the old HEAD win.
+func TestFirstPushHeadReplacesOwnHead(t *testing.T) {
+	root := isolate(t)
+	a := newCheckout(t, filepath.Join(root, "a"), filepath.Join(root, "folder"))
+	a.commit("x")
+	a.mustPush(branch("main"))
+	a.mustPush(pushSpec{"", "refs/heads/main"})
+	gitIn(t, a.dir, "checkout", "-q", "-b", "zzz")
+	a.mustPush(branch("main"), branch("zzz"))
+
+	h := a.session()
+	defer h.close()
+	if err := h.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	// The first push set HEAD; the last one, which also pushed zzz, sets it again.
+	var first, last *eventlog.Change
+	firstID := ""
+	for _, ev := range h.st.events {
+		i := slices.IndexFunc(ev.Changes, func(c eventlog.Change) bool { return c.Ref.IsHEAD() })
+		if i < 0 {
+			continue
+		}
+		if slices.ContainsFunc(ev.Changes, func(c eventlog.Change) bool { return c.Ref.String() == "refs/heads/zzz" }) {
+			last = &ev.Changes[i]
+		} else {
+			first, firstID = &ev.Changes[i], ev.ID
+		}
+	}
+	if first == nil || last == nil {
+		t.Fatalf("events = %+v, want two that set HEAD", h.st.events)
+	}
+	if !slices.Contains(last.Replaces, firstID) {
+		t.Fatalf("new HEAD %+v does not replace %s", *last, firstID)
+	}
 }
 
 // TestRobustStaleTmpRefCleanedUp: a tmp ref left by a killed fetch is gone
