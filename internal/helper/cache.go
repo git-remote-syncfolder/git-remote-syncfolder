@@ -16,8 +16,11 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
-// cache is the private bare repo with the last-good peer logs and the
-// combined view; it is locked while open.
+// logsPrefix holds the cache's copy of each checkout's last complete log, by checkout ID.
+const logsPrefix = "refs/syncfolder/logs/"
+
+// cache is the private bare repo with the last complete log of each checkout
+// and the combined view; it is locked while open.
 type cache struct {
 	git.Repo
 	dir    string
@@ -49,6 +52,10 @@ func openCache(dir string, f folder.Folder, self, format string) (*cache, error)
 	own, err := c.Run("rev-parse", "--show-object-format")
 	if err == nil && (format == "" || own == format) {
 		if _, err := refs(c.Repo); err == nil {
+			if err := c.migrate(); err != nil {
+				l.Close()
+				return nil, err
+			}
 			return c, nil
 		}
 	}
@@ -57,6 +64,29 @@ func openCache(dir string, f folder.Folder, self, format string) (*cache, error)
 		return nil, err
 	}
 	return c, nil
+}
+
+// migrate moves the logs of an older version from refs/syncfolder/peers/;
+// a log already under logsPrefix wins.
+func (c *cache) migrate() error {
+	out, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/syncfolder/peers/")
+	if err != nil || out == "" {
+		return err
+	}
+	current, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3)", logsPrefix)
+	if err != nil {
+		return err
+	}
+	var cmds strings.Builder
+	for line := range strings.Lines(out) {
+		id, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if !slices.Contains(strings.Fields(current), id) {
+			fmt.Fprintf(&cmds, "create %s%s %s\n", logsPrefix, id, tip)
+		}
+		fmt.Fprintf(&cmds, "delete refs/syncfolder/peers/%s %s\n", id, tip)
+	}
+	_, err = c.Pipe(cmds.String(), "update-ref", "--stdin")
+	return err
 }
 
 // reset empties the cache and re-inits it in the given object format.
@@ -84,10 +114,10 @@ func (c *cache) reset(format string) error {
 // stale reports whether the folder lacks a log the cache holds, so the folder
 // was replaced and the cache's refs may name objects that are gone.
 func (c *cache) stale() bool {
-	out, _ := c.Run("for-each-ref", "--format=%(refname) %(objectname)", "refs/syncfolder/peers/", "refs/syncfolder/self")
+	out, _ := c.Run("for-each-ref", "--format=%(refname) %(objectname)", logsPrefix, "refs/syncfolder/self")
 	for line := range strings.Lines(out) {
 		ref, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
-		id := strings.TrimPrefix(ref, "refs/syncfolder/peers/")
+		id := strings.TrimPrefix(ref, logsPrefix)
 		if ref == "refs/syncfolder/self" {
 			id = c.self
 		}
@@ -129,12 +159,12 @@ func (c *cache) refresh() (*state, error) {
 	if err != nil {
 		return nil, err
 	}
-	peers, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/syncfolder/peers/")
+	cached, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", logsPrefix)
 	if err != nil {
 		return nil, err
 	}
 	logs, tips := map[string][]eventlog.Event{}, map[string]string{}
-	for line := range strings.Lines(peers) {
+	for line := range strings.Lines(cached) {
 		id, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
 		tips[id] = tip
 		if logs[id], err = c.log(id, tip); err != nil {
@@ -197,7 +227,7 @@ func (c *cache) accept(id string, logs map[string][]eventlog.Event) (string, err
 	if _, err := c.Pipe(in, "rev-list", "--objects", "--quiet", "--stdin"); err != nil {
 		return "", fmt.Errorf("objects not (yet) complete: %w", err)
 	}
-	if _, err := c.Run("update-ref", "refs/syncfolder/peers/"+id, tip); err != nil {
+	if _, err := c.Run("update-ref", logsPrefix+id, tip); err != nil {
 		return "", err
 	}
 	logs[id] = evs

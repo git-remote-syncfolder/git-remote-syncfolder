@@ -66,7 +66,7 @@ func enterCheckout() error {
 // printLog writes the cache's newest peer pushes, sanitized line by line.
 func printLog(out io.Writer, c *cache) error {
 	s, err := c.Run("log", "--no-walk", "--reverse", "--date=format:%Y-%m-%d %H:%M",
-		"--format=%ad  %<(9,trunc)%ae  %an%n%w(0,4,4)%B", "--glob=refs/syncfolder/peers/*")
+		"--format=%ad  %<(9,trunc)%ae  %an%n%w(0,4,4)%B", "--glob="+logsPrefix+"*")
 	if err != nil {
 		return err
 	}

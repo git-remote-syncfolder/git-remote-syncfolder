@@ -834,7 +834,7 @@ func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
 	bad := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "commit-tree", tree, "-m", "packed-refs updated to "+x))
 	gitIn(t, root, "--git-dir="+repo, "update-ref", "refs/syncfolder/log", bad)
 	cache := git.Bare(filepath.Join(b.dir, ".git", "syncfolder", b.id()))
-	if _, err := cache.Run("fetch", "-q", repo, "+refs/syncfolder/log:refs/syncfolder/peers/"+id); err != nil {
+	if _, err := cache.Run("fetch", "-q", repo, "+refs/syncfolder/log:"+logsPrefix+id); err != nil {
 		t.Fatal(err)
 	}
 
@@ -850,6 +850,38 @@ func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
 	if !strings.Contains(buf.String(), "unreadable log") {
 		t.Fatalf("missing warning: %q", buf.String())
 	}
+}
+
+// TestCacheMigratesPeerLogs: a cache of an older version keeps its logs, now
+// under refs/syncfolder/logs/.
+func TestCacheMigratesPeerLogs(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	a.commit("x")
+	a.mustPush(branch("main"))
+	cache := "--git-dir=" + filepath.Join(a.dir, ".git", "syncfolder", a.id())
+	ref := "refs/syncfolder/logs/" + a.id()
+	tip := gitIn(t, root, cache, "rev-parse", "refs/syncfolder/self")
+	gitIn(t, root, cache, "update-ref", "-d", ref)
+	gitIn(t, root, cache, "update-ref", "refs/syncfolder/peers/"+a.id(), tip)
+	want := ref + " " + tip + "\nrefs/syncfolder/self " + tip
+	check := func() {
+		t.Helper()
+		h := a.session()
+		defer h.close()
+		if err := h.refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitIn(t, root, cache, "for-each-ref", "--format=%(refname) %(objectname)", "refs/syncfolder/"); got != want {
+			t.Fatalf("cache refs:\n%s", got)
+		}
+	}
+	check()
+
+	// An older version run again recreates the old ref next to the new one.
+	gitIn(t, root, cache, "update-ref", "refs/syncfolder/peers/"+a.id(), tip)
+	check()
 }
 
 func TestCombineManyEventsIsFast(t *testing.T) {
@@ -957,7 +989,7 @@ func TestPrintLogSanitizes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.Run("update-ref", "refs/syncfolder/peers/"+id, commit); err != nil {
+	if _, err := g.Run("update-ref", logsPrefix+id, commit); err != nil {
 		t.Fatal(err)
 	}
 

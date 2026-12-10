@@ -190,7 +190,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	if h.st.split {
 		// A copy re-pushes the changes it lost under a new ID; like concurrent
 		// pushes, their clashes resolve by renaming.
-		lost, err := h.c.log(h.self, "refs/syncfolder/self", "^refs/syncfolder/peers/"+h.self)
+		lost, err := h.c.log(h.self, "refs/syncfolder/self", "^"+logsPrefix+h.self)
 		if err != nil {
 			return err
 		}
