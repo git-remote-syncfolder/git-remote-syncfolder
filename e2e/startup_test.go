@@ -10,6 +10,7 @@ import (
 
 // TestStartupRequiresGit232: an old Git aborts before any session work.
 func TestStartupRequiresGit232(t *testing.T) {
+	t.Parallel()
 	bin, err := exec.LookPath("git-remote-syncfolder")
 	if err != nil {
 		t.Fatal(err)

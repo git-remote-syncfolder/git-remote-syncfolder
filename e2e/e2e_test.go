@@ -440,8 +440,10 @@ func assertNoConflictFiles(t *testing.T, root string) {
 // --- scenarios ---
 
 func TestPushClone(t *testing.T) {
+	t.Parallel()
 	for _, f := range []objFormat{sha1, sha256} {
 		t.Run(string(f), func(t *testing.T) {
+			t.Parallel()
 			testPushClone(t, newWorld(t), f)
 		})
 	}
@@ -482,6 +484,7 @@ func testPushClone(t *testing.T, w *world, format objFormat) {
 // the working tree's top-level path, even when Git runs the helper from a
 // subdirectory.
 func TestPushFromSubdirectoryNamesCheckout(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -511,6 +514,7 @@ func TestPushFromSubdirectoryNamesCheckout(t *testing.T) {
 }
 
 func TestFastForwardAlternate(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -534,8 +538,10 @@ func TestFastForwardAlternate(t *testing.T) {
 }
 
 func TestConcurrentPushConflict(t *testing.T) {
+	t.Parallel()
 	for _, f := range []objFormat{sha1, sha256} {
 		t.Run(string(f), func(t *testing.T) {
+			t.Parallel()
 			testConcurrentPushConflict(t, newWorld(t), f)
 		})
 	}
@@ -599,8 +605,10 @@ func testConcurrentPushConflict(t *testing.T, w *world, format objFormat) {
 }
 
 func TestConflictMessage(t *testing.T) {
+	t.Parallel()
 	for _, f := range []objFormat{sha1, sha256} {
 		t.Run(string(f), func(t *testing.T) {
+			t.Parallel()
 			testConflictMessage(t, newWorld(t), f)
 		})
 	}
@@ -675,6 +683,7 @@ func testConflictMessage(t *testing.T, w *world, format objFormat) {
 }
 
 func TestConflictMessageQuiet(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -710,6 +719,7 @@ func TestConflictMessageQuiet(t *testing.T) {
 // TestAnonymousSessionNoConflictBlock: a session without a persistent cache
 // (no named remote) must not report a divergence again on every invocation.
 func TestAnonymousSessionNoConflictBlock(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -739,6 +749,7 @@ func TestAnonymousSessionNoConflictBlock(t *testing.T) {
 // TestConflictMessageTwoRefs: two refs diverged at once are each reported once
 // in every checkout, with the conflict branches and only the losing pushes.
 func TestConflictMessageTwoRefs(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -838,6 +849,7 @@ func TestConflictMessageTwoRefs(t *testing.T) {
 }
 
 func TestLoserRebaseConverges(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -869,6 +881,7 @@ func TestLoserRebaseConverges(t *testing.T) {
 }
 
 func TestLoserForcePushDropsOwnEntry(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -896,6 +909,7 @@ func TestLoserForcePushDropsOwnEntry(t *testing.T) {
 }
 
 func TestConflictDeterminism(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -937,6 +951,7 @@ func TestConflictDeterminism(t *testing.T) {
 }
 
 func TestDeleteConflictBranch(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -960,6 +975,7 @@ func TestDeleteConflictBranch(t *testing.T) {
 }
 
 func TestPushToConflictRejected(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -981,6 +997,7 @@ func TestPushToConflictRejected(t *testing.T) {
 }
 
 func TestContainmentNoConflict(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	shared := filepath.Join(w.root, "shared.git")
@@ -1020,6 +1037,7 @@ func TestContainmentNoConflict(t *testing.T) {
 }
 
 func TestRewriteForcePush(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1064,6 +1082,7 @@ func TestRewriteForcePush(t *testing.T) {
 }
 
 func TestDeleteVsUpdate(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1090,6 +1109,7 @@ func TestDeleteVsUpdate(t *testing.T) {
 }
 
 func TestBranchDeletePropagates(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1116,6 +1136,7 @@ func TestBranchDeletePropagates(t *testing.T) {
 }
 
 func TestTags(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1170,9 +1191,11 @@ var partialSyncCases = []partialSync{
 }
 
 func TestPartialSync(t *testing.T) {
+	t.Parallel()
 	for _, f := range []objFormat{sha1, sha256} {
 		for _, c := range partialSyncCases {
 			t.Run(string(f)+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
 				testPartialSync(t, newWorld(t), f, c)
 			})
 		}
@@ -1209,6 +1232,7 @@ func testPartialSync(t *testing.T, w *world, format objFormat, c partialSync) {
 }
 
 func TestCopiedCheckout(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -1242,6 +1266,7 @@ func TestCopiedCheckout(t *testing.T) {
 }
 
 func TestRecoveryNoLocal(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -1262,6 +1287,7 @@ func TestRecoveryNoLocal(t *testing.T) {
 }
 
 func TestPushDryRun(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -1281,6 +1307,7 @@ func TestPushDryRun(t *testing.T) {
 // TestOnlyPushCreatesFolder: fetch never writes to the folder, an existing
 // folder must carry the marker, and only a push creates a missing folder.
 func TestOnlyPushCreatesFolder(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1421,6 +1448,7 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 }
 
 func TestFormatMismatch(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1463,6 +1491,7 @@ func TestFormatMismatch(t *testing.T) {
 // TestRecreatedFolderWithStalePeer: a cached log of the old folder is not used
 // once the folder has a new log for that checkout, even before its pack arrives.
 func TestRecreatedFolderWithStalePeer(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -1507,6 +1536,7 @@ func TestRecreatedFolderWithStalePeer(t *testing.T) {
 // TestFolderRecreatedByPeer: a machine that still caches logs of the old
 // folder pushes into a recreated one without leaving it incomplete.
 func TestFolderRecreatedByPeer(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1548,6 +1578,7 @@ func TestFolderRecreatedByPeer(t *testing.T) {
 }
 
 func TestCacheFormatFollowsFolder(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	b.init(w, sha256)
@@ -1578,6 +1609,7 @@ func TestCacheFormatFollowsFolder(t *testing.T) {
 }
 
 func TestConflictingMarkers(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1611,6 +1643,7 @@ func TestConflictingMarkers(t *testing.T) {
 }
 
 func TestConcurrentInitSameFormat(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1632,6 +1665,7 @@ func TestConcurrentInitSameFormat(t *testing.T) {
 }
 
 func TestUnknownRootFilesIgnored(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1655,6 +1689,7 @@ func TestUnknownRootFilesIgnored(t *testing.T) {
 // TestPeerHooksDoNotRun: a hook planted in a folder repo must never run on the
 // victim's push.
 func TestPeerHooksDoNotRun(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -1680,6 +1715,7 @@ func TestPeerHooksDoNotRun(t *testing.T) {
 // TestInvalidEventKeepsEarlierState: an event with a ref Git must not see is
 // rejected with a warning, and the checkout keeps its earlier state.
 func TestInvalidEventKeepsEarlierState(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1711,6 +1747,7 @@ func TestInvalidEventKeepsEarlierState(t *testing.T) {
 // TestRefCollisionsDoNotBrickCache: clashing refs are renamed, and later
 // fetches keep working.
 func TestRefCollisionsDoNotBrickCache(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1784,6 +1821,7 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 // TestConflictNameDFDoesNotBrickCache: a conflict name that would collide
 // D/F with a real ref is renamed, so repeated fetches keep working.
 func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b, c := w.machine("a"), w.machine("b"), w.machine("c")
 	a.init(w, sha1)
@@ -1823,6 +1861,7 @@ func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
 // TestStatus: --status shows the refs of the last fetch, who pushed them and
 // why conflict names exist, finds the remote like --log, and changes nothing.
 func TestStatus(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -1945,6 +1984,7 @@ func snapshot(t *testing.T, dir string) string {
 // TestLog: --log runs git log on the cached push logs of all checkouts,
 // forwards git log options, and changes nothing.
 func TestLog(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -2034,6 +2074,7 @@ func TestLog(t *testing.T) {
 // TestStatusRelativeURL: a relative URL resolves against the worktree root,
 // even when --status runs from a subdirectory.
 func TestStatusRelativeURL(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -2061,6 +2102,7 @@ func TestStatusRelativeURL(t *testing.T) {
 
 // TestStatusInsteadOf: --status resolves the URL like Git, including insteadOf.
 func TestStatusInsteadOf(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -2086,6 +2128,7 @@ func TestStatusInsteadOf(t *testing.T) {
 // TestStatusMissingFolder: a known checkout with a missing folder prints only
 // the header and exits 0, like a fetch's empty remote.
 func TestStatusMissingFolder(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -2125,6 +2168,7 @@ func TestStatusMissingFolder(t *testing.T) {
 // TestV1FolderMigrationHint: a v1 folder explains that it is outdated and how
 // to migrate.
 func TestV1FolderMigrationHint(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -2150,6 +2194,7 @@ func TestV1FolderMigrationHint(t *testing.T) {
 }
 
 func TestUserHooksDoNotReachInternalRepos(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	hooks := filepath.Join(w.root, "hooks")
 	w.write(filepath.Join(hooks, "reference-transaction"),

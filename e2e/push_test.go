@@ -68,6 +68,7 @@ func setupBehind(t *testing.T) (w *world, a, b *machine, y, z string) {
 // TestNonFastForwardPushRejected: a plain push whose tip is behind the shown
 // one is rejected by Git, records nothing and leaves refs and FETCH_HEAD alone.
 func TestNonFastForwardPushRejected(t *testing.T) {
+	t.Parallel()
 	w, _, b, y, _ := setupBehind(t)
 	before := w.logTip(b)
 	refsBefore := w.git(b.work, "for-each-ref", "--format=%(refname) %(objectname)")
@@ -110,7 +111,9 @@ func TestNonFastForwardPushRejected(t *testing.T) {
 // TestForcePushRecordsOnlyRewrites: a forced rewind is recorded as force, a
 // forced fast-forward is not. It passes on f705bef; it guards the new rewrite rule.
 func TestForcePushRecordsOnlyRewrites(t *testing.T) {
+	t.Parallel()
 	t.Run("rewind", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, _, z := setupBehind(t)
 		w.git(b.work, "push", "--force", "origin", "main")
 		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != z {
@@ -121,6 +124,7 @@ func TestForcePushRecordsOnlyRewrites(t *testing.T) {
 		}
 	})
 	t.Run("fast-forward", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, _, _ := setupBehind(t)
 		w.git(b.work, "fetch", "origin")
 		w.git(b.work, "reset", "--hard", "origin/main")
@@ -139,7 +143,9 @@ func TestForcePushRecordsOnlyRewrites(t *testing.T) {
 // option force-if-includes needs support. The lease subtests pass on f705bef
 // because Git decides leases client-side.
 func TestForceWithLease(t *testing.T) {
+	t.Parallel()
 	t.Run("implicit matching", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, _, z := setupBehind(t)
 		w.git(b.work, "fetch", "origin")
 		w.git(b.work, "push", "--force-with-lease", "origin", "main")
@@ -151,6 +157,7 @@ func TestForceWithLease(t *testing.T) {
 		}
 	})
 	t.Run("implicit stale", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, y, _ := setupBehind(t)
 		before := w.logTip(b)
 		// Git decides the stale lease client-side; this checks it does not reach us.
@@ -169,6 +176,7 @@ func TestForceWithLease(t *testing.T) {
 		}
 	})
 	t.Run("explicit matching", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, y, z := setupBehind(t)
 		w.git(b.work, "fetch", "origin")
 		w.git(b.work, "push", "--force-with-lease=main:"+y, "origin", "main")
@@ -177,6 +185,7 @@ func TestForceWithLease(t *testing.T) {
 		}
 	})
 	t.Run("explicit stale", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, y, _ := setupBehind(t)
 		w.git(b.work, "fetch", "origin")
 		x := w.revParse(b.work, "HEAD~1")
@@ -197,6 +206,7 @@ func TestForceWithLease(t *testing.T) {
 		}
 	})
 	t.Run("expect absent", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, _, z := setupBehind(t)
 		w.git(b.work, "branch", "topic", z)
 		w.git(b.work, "push", "--force-with-lease=refs/heads/topic:", "origin", "refs/heads/topic")
@@ -208,6 +218,7 @@ func TestForceWithLease(t *testing.T) {
 		}
 	})
 	t.Run("IntelliJ", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, y, z := setupBehind(t)
 		w.git(b.work, "fetch", "origin")
 		w.git(b.work, "push", "--progress", "--porcelain", "origin", "main", "--force-with-lease=main:"+y)
@@ -219,6 +230,7 @@ func TestForceWithLease(t *testing.T) {
 		}
 	})
 	t.Run("force-if-includes", func(t *testing.T) {
+		t.Parallel()
 		w, _, b, _, z := setupBehind(t)
 		w.git(b.work, "fetch", "origin")
 		w.git(b.work, "merge", "-q", "-m", "merge", "origin/main")
@@ -236,6 +248,7 @@ func TestForceWithLease(t *testing.T) {
 // TestAtomicNonFastForward: --atomic rejects the whole push client-side when
 // one ref does not fast-forward.
 func TestAtomicNonFastForward(t *testing.T) {
+	t.Parallel()
 	w, _, b, y, z := setupBehind(t)
 	w.git(b.work, "branch", "feature", z)
 	before := w.logTip(b)
@@ -262,6 +275,7 @@ func TestAtomicNonFastForward(t *testing.T) {
 
 // TestDryRunRejectedPush: a dry run of a rejected push writes nothing.
 func TestDryRunRejectedPush(t *testing.T) {
+	t.Parallel()
 	w, _, b, y, _ := setupBehind(t)
 	before := w.logTip(b)
 	out, err := w.run(b.work, "git", "push", "--dry-run", "origin", "main")
@@ -282,6 +296,7 @@ func TestDryRunRejectedPush(t *testing.T) {
 // TestTagUpdateNeedsForce: an existing tag accepts only a forced update.
 // Git decides the tag clobber client-side; this checks it does not reach us.
 func TestTagUpdateNeedsForce(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -311,6 +326,7 @@ func TestTagUpdateNeedsForce(t *testing.T) {
 // TestNonCommitBranchRejected: a tree, blob or annotated tag pushed to a branch
 // is rejected, also in a batch with a good ref; nothing is written.
 func TestNonCommitBranchRejected(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -377,6 +393,7 @@ func TestNonCommitBranchRejected(t *testing.T) {
 // TestOneLevelRefRejected: receive-pack accepts only deletes of one-level refs
 // such as refs/stash.
 func TestOneLevelRefRejected(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -407,6 +424,7 @@ func TestOneLevelRefRejected(t *testing.T) {
 // TestHeadPush: HEAD is not advertised for push, explicit pushes to it fail,
 // and a legacy refs/heads/HEAD can still be deleted.
 func TestHeadPush(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -468,7 +486,9 @@ func TestHeadPush(t *testing.T) {
 
 // TestFirstPushHeadRule: HEAD is set deterministically on the first push.
 func TestFirstPushHeadRule(t *testing.T) {
+	t.Parallel()
 	t.Run("local head branch", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		a.init(w, sha1)
@@ -478,6 +498,7 @@ func TestFirstPushHeadRule(t *testing.T) {
 		}
 	})
 	t.Run("only branch", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		if err := os.MkdirAll(a.work, 0o755); err != nil {
@@ -492,6 +513,7 @@ func TestFirstPushHeadRule(t *testing.T) {
 		}
 	})
 	t.Run("HEAD destination fallback", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		a.init(w, sha1)
@@ -507,6 +529,7 @@ func TestFirstPushHeadRule(t *testing.T) {
 		}
 	})
 	t.Run("deterministic", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		a.init(w, sha1)
@@ -517,6 +540,7 @@ func TestFirstPushHeadRule(t *testing.T) {
 		}
 	})
 	t.Run("HEAD push with another branch", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		a.init(w, sha1)
@@ -528,6 +552,7 @@ func TestFirstPushHeadRule(t *testing.T) {
 		}
 	})
 	t.Run("object HEAD repaired", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		a.init(w, sha1)
@@ -558,6 +583,7 @@ func TestFirstPushHeadRule(t *testing.T) {
 // TestImportIgnoresInsteadOf: the import runs without URLs, so a user's
 // url.*.insteadOf cannot redirect it.
 func TestImportIgnoresInsteadOf(t *testing.T) {
+	t.Parallel()
 	w, _, b, y, _ := setupBehind(t)
 	w.git(b.work, "config", "url."+filepath.Join(w.root, "bogus")+".insteadOf", w.root+"/")
 	out, err := w.run(b.work, "git", "push", "origin", "main")
@@ -575,6 +601,7 @@ func TestImportIgnoresInsteadOf(t *testing.T) {
 // TestPartialClonePush: a blobless partial clone imports advertised objects
 // during push without lazy-fetching or deadlocking.
 func TestPartialClonePush(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -609,6 +636,7 @@ func TestPartialClonePush(t *testing.T) {
 // TestImportFailureAbortsPush: when an advertised object cannot be imported,
 // the session fails instead of reopening the fetch-first hole.
 func TestImportFailureAbortsPush(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -690,12 +718,14 @@ func setupRenamed(t *testing.T, older, newer string) (w *world, c *machine, x, i
 // TestVisibleClashRejected: like a server, a push is rejected when its name
 // clashes with a shown ref; deleting the other ref in the same push is fine.
 func TestVisibleClashRejected(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ old, clash string }{
 		{"tmp/a", "tmp"},
 		{"tmp", "tmp/a"},
 		{"Topic", "topic"},
 	} {
 		t.Run(tc.old+" then "+tc.clash, func(t *testing.T) {
+			t.Parallel()
 			w := newWorld(t)
 			a := w.machine("a")
 			a.init(w, sha1)
@@ -728,7 +758,9 @@ func TestVisibleClashRejected(t *testing.T) {
 // ref still gets Git's non-fast-forward check, is rejected where it would
 // hide the ref it clashes with, and can delete it.
 func TestPushToRenamedOriginal(t *testing.T) {
+	t.Parallel()
 	t.Run("D/F non-fast-forward", func(t *testing.T) {
+		t.Parallel()
 		w, c, x, idA := setupRenamed(t, "feature", "feature/x")
 		w.git(c.work, "checkout", "-q", "-b", "feature", x+"~1")
 		w.commit(c, "w")
@@ -751,6 +783,7 @@ func TestPushToRenamedOriginal(t *testing.T) {
 	for _, pair := range [][2]string{{"feature", "feature/x"}, {"Topic", "topic"}} {
 		older, newer := pair[0], pair[1]
 		t.Run(older+" fast-forward rejected", func(t *testing.T) {
+			t.Parallel()
 			w, c, x, idA := setupRenamed(t, older, newer)
 			w.git(c.work, "checkout", "-q", "-b", older, x)
 			z := w.commit(c, "z")
@@ -778,6 +811,7 @@ func TestPushToRenamedOriginal(t *testing.T) {
 		})
 	}
 	t.Run("case non-fast-forward", func(t *testing.T) {
+		t.Parallel()
 		w, c, x, idA := setupRenamed(t, "Topic", "topic")
 		w.git(c.work, "checkout", "-q", "-b", "Topic", x+"~1")
 		w.commit(c, "w")
@@ -802,12 +836,14 @@ func TestPushToRenamedOriginal(t *testing.T) {
 // TestHeadFallbackClone: when the view has no usable HEAD, a clone still
 // checks out a shown branch.
 func TestHeadFallbackClone(t *testing.T) {
+	t.Parallel()
 	clone := func(t *testing.T, w *world, a *machine) (stdout, stderr string, err error) {
 		b := w.machine("b")
 		w.sync(a.folder, b.folder)
 		return w.runSplit(w.root, "git", "clone", "syncfolder::"+b.folder, b.work)
 	}
 	t.Run("object HEAD", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		a.init(w, sha1)
@@ -825,6 +861,7 @@ func TestHeadFallbackClone(t *testing.T) {
 		}
 	})
 	t.Run("deleted target", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		a.init(w, sha1)
@@ -846,6 +883,7 @@ func TestHeadFallbackClone(t *testing.T) {
 		}
 	})
 	t.Run("no main", func(t *testing.T) {
+		t.Parallel()
 		w := newWorld(t)
 		a := w.machine("a")
 		a.init(w, sha1)
@@ -873,6 +911,7 @@ func TestHeadFallbackClone(t *testing.T) {
 // TestLegacyNonCommitBranchIgnored: a non-commit branch value from an old log
 // is absent, so a plain push creates the branch normally.
 func TestLegacyNonCommitBranchIgnored(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -904,6 +943,7 @@ func TestLegacyNonCommitBranchIgnored(t *testing.T) {
 // TestPushFromSubdirectoryAndWorktree: the helper works from both locations.
 // It passes on f705bef; it guards the new import path.
 func TestPushFromSubdirectoryAndWorktree(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -933,6 +973,7 @@ func TestPushFromSubdirectoryAndWorktree(t *testing.T) {
 // TestTreeFilterClonePush: a tree:0 partial clone can push.
 // It passes on f705bef; it guards the new import path.
 func TestTreeFilterClonePush(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -952,6 +993,7 @@ func TestTreeFilterClonePush(t *testing.T) {
 // TestImportIndexPackFailure: a failing index-pack aborts the push clearly and
 // records nothing.
 func TestImportIndexPackFailure(t *testing.T) {
+	t.Parallel()
 	w, _, b, _, _ := setupBehind(t)
 	packDir := filepath.Join(b.work, ".git", "objects", "pack")
 	if err := os.MkdirAll(packDir, 0o755); err != nil {
