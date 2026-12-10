@@ -294,6 +294,7 @@ func TestPushRefusals(t *testing.T) {
 	if err := c.push(branch("main")); err == nil || !strings.Contains(err.Error(), "sha1") {
 		t.Fatalf("push with another object format: %v", err)
 	}
+	// TestMain clears GIT_DIR and the like, so this session has no checkout.
 	h, _ := newHelper(git.Working, nil, "syncfolder::"+f, f)
 	defer h.close()
 	list(t, h)

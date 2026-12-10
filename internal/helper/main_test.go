@@ -3,10 +3,10 @@ package helper
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
 // TestMain isolates all tests from the user's Git config once, so tests need
@@ -22,13 +22,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	// Git names the variables that tie it to a repo, such as GIT_DIR.
-	local, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	for _, name := range strings.Fields(string(local)) {
+	for _, name := range git.LocalEnvVars() {
 		os.Unsetenv(name)
 	}
 	os.Setenv("HOME", dir)

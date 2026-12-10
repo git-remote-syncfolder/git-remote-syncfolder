@@ -39,7 +39,9 @@ func Bare(dir string) Repo {
 		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null")}
 }
 
-// localEnvVars lists the variables that tie Git to a repo, as Git itself reports them.
+// LocalEnvVars lists the variables that tie Git to a repo, as Git itself reports them.
+func LocalEnvVars() []string { return slices.Clone(localEnvVars()) }
+
 var localEnvVars = sync.OnceValue(func() []string {
 	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
 	if err != nil {
