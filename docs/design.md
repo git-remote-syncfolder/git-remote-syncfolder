@@ -20,6 +20,8 @@ objects/pack/                              shared objects
 - Objects go into new pack files.
   A pack's name is its content hash, so packs never conflict.
 - Each checkout repo uses the shared objects via `alternates`.
+- A push writes its pack in `{checkout ID}.git/syncfolder/` first, then moves it to `objects/pack/`.
+  So the store never holds a partial pack.
 
 ## Push records
 
@@ -53,7 +55,8 @@ All checkouts compute the same view from the same logs.
    If there is one, it is the ref.
 5. If there are several, the pushes diverged.
    The newest push keeps the name.
-   Each other one appears as `{ref}-{checkout ID}`.
+   Each other one appears as `{ref}-{checkout ID}`, unless it holds the same value.
+   `HEAD` gets no such name; it just shows the newest.
 
 "Newest" is the push date, not the commit date.
 Ties go by checkout ID, then by push ID.
@@ -122,15 +125,25 @@ To update it, push under another name.
 ## Local cache
 
 Each checkout has a private bare repo in `.git/syncfolder/{checkout ID}/`.
-It holds the last complete log of each checkout and the combined view.
 Git fetches from it, not from the folder.
-If a ref can't be stored there, only that ref is skipped, with a warning.
 
-An object in `HEAD`, which a server could not hold, is ignored with a warning.
-Without a usable `HEAD`, the cache points it at `main`, or else at the first branch by name.
+```
+HEAD, refs/…                      the combined view
+refs/syncfolder/logs/{ID}         the last complete log of each checkout
+refs/syncfolder/self              this checkout's own last log (see Copied checkouts)
+refs/syncfolder/tmp/{ID}          a fetched log until its objects are complete
+```
+
+If a ref other than `HEAD` can't be stored there, only that ref is skipped, with a warning.
+The cache is locked while a session uses it, so a reset never removes what a transfer reads.
+
+An object in `HEAD`, which a server could not hold, is ignored with a warning, and so is a `HEAD` that points to a branch not shown.
+Without a usable `HEAD`, the cache points it at `main`, or else at the first branch by name; without any branch, it keeps its old target.
+
+`--status` and `--log` only read the cache: they show the state of the last fetch or push and change nothing.
 
 ## Copied checkouts
 
 A copied working directory shares the checkout ID.
-The helper notices when the folder's log is not one it wrote.
+The helper notices when the folder's log does not descend from `refs/syncfolder/self`, its own last log.
 The next push then takes a new ID and pushes the lost changes again.

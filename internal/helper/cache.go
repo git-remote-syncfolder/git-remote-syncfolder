@@ -375,7 +375,7 @@ func (c *cache) writeView(v eventlog.View) error {
 }
 
 // setHead points g's HEAD at the view HEAD if stored, else a stored branch;
-// it never leaves HEAD dangling.
+// without one, HEAD keeps its old target.
 func setHead(g git.Repo, v eventlog.View) (eventlog.RefName, bool, error) {
 	want := v.Values()
 	cur, err := refs(g)
