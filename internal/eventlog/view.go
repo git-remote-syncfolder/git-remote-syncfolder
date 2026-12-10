@@ -9,8 +9,9 @@ import (
 
 // Ancestry reports whether commit a is an ancestor of or equal to commit b,
 // peeling tags; it is false for any other object. Independent returns the
-// values not reachable from another value in one call. Commits reports which
-// values are raw commits, as a server requires for a branch.
+// values whose peeled commit no other one contains, in one call; values
+// peeling to one commit stay together, so some value always stays. Commits
+// reports which values are raw commits, as a server requires for a branch.
 type Ancestry interface {
 	IsAncestor(a, b OID) bool
 	Independent(values []OID) []OID
@@ -127,8 +128,10 @@ func impossible(c Change, commits map[OID]bool) string {
 	return ""
 }
 
-// Combine computes the view of the events of all logs; every checkout agrees
-// on it: the newest live entry wins, ties broken by checkout ID.
+// Combine computes the view of the events of all logs; it is a pure function
+// of the event set, so neither event order nor change order matters. The
+// newest live entry wins, ties broken by checkout ID then event ID, which are
+// assumed unique.
 func Combine(events []Event, a Ancestry) (View, error) {
 	type key struct{ event, ref string }
 	replaced := map[key]bool{}

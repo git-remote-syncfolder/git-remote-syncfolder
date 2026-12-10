@@ -40,7 +40,7 @@ func (d dag) Independent(values []OID) []OID {
 			continue
 		}
 		seen[v] = true
-		if !slices.ContainsFunc(values, func(w OID) bool { return v != w && d.IsAncestor(v, w) }) {
+		if !slices.ContainsFunc(values, func(w OID) bool { return d.commit(v) != d.commit(w) && d.IsAncestor(v, w) }) {
 			res = append(res, v)
 		}
 	}
