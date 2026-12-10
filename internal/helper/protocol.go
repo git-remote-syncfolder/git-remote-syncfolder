@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -74,6 +73,24 @@ func warnTo(w io.Writer, format string, a ...any) {
 	fmt.Fprintf(orStderr(w), "git-remote-syncfolder: "+format+"\n", a...)
 }
 
+// onceWriter writes each distinct message once, so a session that refreshes
+// twice or warns from helper and cache alike repeats nothing.
+type onceWriter struct {
+	w    io.Writer
+	seen map[string]bool
+}
+
+func (o *onceWriter) Write(p []byte) (int, error) {
+	if o.seen[string(p)] {
+		return len(p), nil
+	}
+	if o.seen == nil {
+		o.seen = map[string]bool{}
+	}
+	o.seen[string(p)] = true
+	return o.w.Write(p)
+}
+
 // orStderr returns w, or os.Stderr if w is nil.
 func orStderr(w io.Writer) io.Writer {
 	if w == nil {
@@ -92,7 +109,7 @@ func newHelper(work git.Repo, stderr io.Writer, remote, url string) (*helper, er
 	if err != nil {
 		return nil, err
 	}
-	h := &helper{work: work, stderr: stderr, f: folder.Folder(path), remote: remote}
+	h := &helper{work: work, stderr: &onceWriter{w: orStderr(stderr)}, f: folder.Folder(path), remote: remote}
 	if err := h.f.Usable(); err != nil {
 		return nil, err
 	}
@@ -179,16 +196,14 @@ func (h *helper) refresh() (err error) {
 	return err
 }
 
-// refreshComplete refreshes the cache and fails while an advertised object has
-// not synced yet, since Git could neither fetch nor check a push against it.
-func (h *helper) refreshComplete() error {
+// refreshComplete refreshes the cache and fails while an object a fetch, or
+// with forPush a push, needs has not synced yet, since Git could neither fetch
+// it nor check a push against it.
+func (h *helper) refreshComplete(forPush bool) error {
 	if err := h.refresh(); err != nil {
 		return err
 	}
-	if len(h.st.missing) > 0 {
-		return errors.New(strings.Join(h.st.missing, "\n"))
-	}
-	return nil
+	return h.st.incomplete(forPush)
 }
 
 // warnMissingFolder reports a folder without a marker, which reads as empty.
@@ -302,7 +317,7 @@ func (h *helper) option(arg string) string {
 // can be cloned or added as a remote before its first push. The cache stays
 // locked while upload-pack runs, so no refresh resets it under the transfer.
 func (h *helper) uploadPack(out *bufio.Writer) error {
-	if err := h.refreshComplete(); err != nil {
+	if err := h.refreshComplete(false); err != nil {
 		return err
 	}
 	if err := h.warnMissingFolder(); err != nil {
@@ -322,7 +337,7 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 // locked until the push ends. HEAD is not advertised for push: only the helper
 // sets it, on the first push.
 func (h *helper) list(arg string, out io.Writer) error {
-	if err := h.refreshComplete(); err != nil {
+	if err := h.refreshComplete(arg == "for-push"); err != nil {
 		return err
 	}
 	if format := h.format(); format != "" {

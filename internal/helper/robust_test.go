@@ -214,3 +214,48 @@ func TestRobustFailedSplitPushKeepsID(t *testing.T) {
 		t.Fatalf("retried push did not take a new checkout ID: %s", got)
 	}
 }
+
+// TestIncompleteOnlyNeededRefs: a fetch fails only for missing objects of refs
+// it advertises; a push also for dropped names, which Git checks pushes against.
+func TestIncompleteOnlyNeededRefs(t *testing.T) {
+	t.Parallel()
+	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	ch := func(ref, value string) []eventlog.Change {
+		return []eventlog.Change{{Ref: testRef(t, ref), Value: testValue(t, value)}}
+	}
+	// b/b clashes with b even when renamed, so it is dropped.
+	st := &state{view: eventlog.Combine([]eventlog.Event{
+		{ID: "e1", Checkout: idA, Date: 100, Changes: ch("refs/heads/b/b", c1)},
+		{ID: "e2", Checkout: idB, Date: 200, Changes: ch("refs/heads/b", c2)},
+		{ID: "e3", Checkout: idB, Date: 300, Changes: ch("refs/heads/b-"+idA, c2)},
+	}, noAncestry{})}
+	st.missing = map[eventlog.RefName]string{testRef(t, "refs/heads/b/b"): "b/b: missing"}
+	if err := st.incomplete(false); err != nil {
+		t.Fatalf("fetch blocked by a dropped ref: %v", err)
+	}
+	if err := st.incomplete(true); err == nil || err.Error() != "b/b: missing" {
+		t.Fatalf("push = %v, want b/b: missing", err)
+	}
+}
+
+// TestSessionWarnsOnce: a session prints each warning once, even when its
+// helper and its cache, or two refreshes, repeat it.
+func TestSessionWarnsOnce(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	a := newCheckout(t, filepath.Join(root, "a"), filepath.Join(root, "folder"))
+	var buf strings.Builder
+	a.stderr = &buf
+	h := a.session()
+	defer h.close()
+	if err := h.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	h.warn("same %s", "warning")
+	h.c.warn("same %s", "warning")
+	h.warn("other")
+	if got, want := buf.String(), "git-remote-syncfolder: same warning\ngit-remote-syncfolder: other\n"; !strings.Contains(got, want) || strings.Count(got, "same warning") != 1 {
+		t.Fatalf("warnings:\n%s", got)
+	}
+}

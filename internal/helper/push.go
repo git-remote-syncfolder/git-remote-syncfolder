@@ -272,8 +272,10 @@ func (h *helper) record(c git.Repo, format, ownTip string, ev eventlog.Event, po
 	if err := h.refresh(); err != nil {
 		h.warn("push recorded, but refreshing the cache failed: %v", err)
 	} else {
-		for _, line := range h.st.missing {
-			h.warn("push recorded; %s", line)
+		if err := h.st.incomplete(true); err != nil {
+			for line := range strings.Lines(err.Error()) {
+				h.warn("push recorded; %s", strings.TrimSpace(line))
+			}
 		}
 	}
 	return nil

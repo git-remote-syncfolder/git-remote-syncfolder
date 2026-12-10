@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -73,7 +74,7 @@ func readView(dir string, stderr io.Writer) (eventlog.View, error) {
 	}
 	v := c.combine(logs)
 	missing, err := c.missing(v)
-	for _, line := range missing {
+	for _, line := range slices.Sorted(maps.Values(missing)) {
 		c.warn("%s", line)
 	}
 	return v, err

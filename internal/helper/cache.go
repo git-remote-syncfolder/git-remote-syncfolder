@@ -36,14 +36,34 @@ type cache struct {
 }
 
 // state is a refreshed cache: all accepted events, their view, the folder tip
-// of the own log, whether this checkout was copied, and one line per advertised
-// ref whose object has not synced yet.
+// of the own log, whether this checkout was copied, and, by ref, a line for
+// each push target whose object has not synced yet.
 type state struct {
 	events  []eventlog.Event
 	view    eventlog.View
 	ownTip  string
 	split   bool
-	missing []string
+	missing map[eventlog.RefName]string
+}
+
+// incomplete reports the refs whose objects have not synced yet among those a
+// fetch advertises, or with forPush those Git checks a push against.
+func (st *state) incomplete(forPush bool) error {
+	targets := st.view.Values()
+	if forPush {
+		targets = st.view.PushTargets()
+	}
+	var lines []string
+	for ref := range targets {
+		if line, ok := st.missing[ref]; ok {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	slices.Sort(lines)
+	return errors.New(strings.Join(lines, "\n"))
 }
 
 // openCache locks the cache at dir, creating or resetting it to format.
@@ -267,9 +287,9 @@ func (c *cache) combine(logs map[string][]eventlog.Event) eventlog.View {
 	return eventlog.Combine(events, git.NewAncestry(c.Repo))
 }
 
-// missing returns, sorted, one line per ref the view advertises whose object
-// the folder has not delivered yet.
-func (c *cache) missing(v eventlog.View) ([]string, error) {
+// missing returns, by ref, a line for each push target of the view whose
+// object the folder has not delivered yet.
+func (c *cache) missing(v eventlog.View) (map[eventlog.RefName]string, error) {
 	targets := v.PushTargets()
 	var in strings.Builder
 	for _, value := range targets {
@@ -290,14 +310,13 @@ func (c *cache) missing(v eventlog.View) ([]string, error) {
 			absent[id] = true
 		}
 	}
-	var lines []string
+	lines := map[eventlog.RefName]string{}
 	for ref, value := range targets {
 		if oid, ok := value.OID(); ok && absent[oid.String()] {
-			lines = append(lines, fmt.Sprintf("%s: the objects of %s have not synced yet; try again later",
-				Sanitize(shortRef(ref.String())), abbrev(oid.String())))
+			lines[ref] = fmt.Sprintf("%s: the objects of %s have not synced yet; try again later",
+				Sanitize(shortRef(ref.String())), abbrev(oid.String()))
 		}
 	}
-	slices.Sort(lines)
 	return lines, nil
 }
 
