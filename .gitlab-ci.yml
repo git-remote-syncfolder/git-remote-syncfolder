@@ -1,0 +1,20 @@
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+
+test:
+  image: nixos/nix:2.36.0
+  interruptible: true
+  timeout: 30m
+  variables:
+    # Build sandboxed like Linux users do; it needs the hosted runners' privileged mode.
+    NIX_CONFIG: |
+      experimental-features = nix-command flakes
+      sandbox = true
+      cores = 2
+  script:
+    # The package's build environment has the pinned Go.
+    - nix develop .# --no-update-lock-file -c go vet ./...
+    # The build runs go test ./..., e2e included, with the pinned Git.
+    - nix build .# --no-link --no-update-lock-file --print-build-logs
