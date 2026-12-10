@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,21 +87,52 @@ func (c *cache) reset(format string) error {
 	return err
 }
 
-// stale reports whether the folder lacks a log the cache holds, so the folder
-// was replaced and the cache's refs may name objects that are gone.
-func (c *cache) stale() bool {
-	out, _ := c.Run("for-each-ref", "--format=%(refname) %(objectname)", logsPrefix, "refs/syncfolder/self")
+// cacheRefs are the cache's own refs: the logs by checkout ID, the own last
+// log, and tmp refs a killed fetch left behind.
+type cacheRefs struct {
+	logs map[string]string
+	self string
+	tmp  []string
+}
+
+// ownRefs reads the cache's refs under refs/syncfolder/ in one call.
+func (c *cache) ownRefs() (cacheRefs, error) {
+	out, err := c.Run("for-each-ref", "--format=%(refname) %(objectname)", "refs/syncfolder/")
+	if err != nil {
+		return cacheRefs{}, err
+	}
+	r := cacheRefs{logs: map[string]string{}}
 	for line := range strings.Lines(out) {
 		ref, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
-		id := strings.TrimPrefix(ref, logsPrefix)
-		if ref == "refs/syncfolder/self" {
-			id = c.self
+		switch {
+		case strings.HasPrefix(ref, logsPrefix):
+			r.logs[strings.TrimPrefix(ref, logsPrefix)] = tip
+		case ref == "refs/syncfolder/self":
+			r.self = tip
+		case strings.HasPrefix(ref, "refs/syncfolder/tmp/"):
+			r.tmp = append(r.tmp, ref)
 		}
+	}
+	return r, nil
+}
+
+// stale reports whether the folder lacks a log the cache holds, so the folder
+// was replaced and the cache's refs may name objects that are gone; folder
+// maps each checkout ID to its log tip in the folder.
+func (c *cache) stale(own cacheRefs, folder map[string]string) bool {
+	tips := maps.Clone(own.logs)
+	if own.self != "" {
+		tips[c.self] = own.self
+	}
+	for id, tip := range tips {
 		if id == c.self {
 			// A copy may have replaced the own log (see checkSelf); only a missing repo is stale.
 			if _, err := os.Stat(c.f.Path(id + ".git")); err != nil {
 				return true
 			}
+			continue
+		}
+		if folder[id] == tip {
 			continue
 		}
 		if _, err := c.f.Repo(id).Run("cat-file", "-e", tip+"^{commit}"); err != nil {
@@ -114,9 +146,6 @@ func (c *cache) stale() bool {
 // computes and writes the combined view. A folder without a marker is new or
 // was gone, so its cache is forgotten: the next push starts from scratch.
 func (c *cache) refresh() (*state, error) {
-	if err := c.dropTmpRefs(); err != nil {
-		return nil, err
-	}
 	format, err := c.f.Format()
 	if err != nil {
 		return nil, err
@@ -124,23 +153,32 @@ func (c *cache) refresh() (*state, error) {
 	if format != "" {
 		c.format = format
 	}
-	if format == "" || c.stale() {
-		own, err := c.Run("rev-parse", "--show-object-format")
-		if err != nil {
-			return nil, err
-		}
-		if err := c.reset(own); err != nil {
-			return nil, err
-		}
+	own, err := c.ownRefs()
+	if err != nil {
+		return nil, err
 	}
 	ids, err := c.f.IDs()
 	if err != nil {
 		return nil, err
 	}
-	logs, tips, err := c.cachedLogs()
-	if err != nil {
+	folderTips, tipErrs := map[string]string{}, map[string]error{}
+	for _, id := range ids {
+		folderTips[id], tipErrs[id] = c.f.Repo(id).Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/log")
+	}
+	if format == "" || c.stale(own, folderTips) {
+		objFormat, err := c.Run("rev-parse", "--show-object-format")
+		if err != nil {
+			return nil, err
+		}
+		if err := c.reset(objFormat); err != nil {
+			return nil, err
+		}
+		own = cacheRefs{}
+	}
+	if err := c.dropRefs(own.tmp); err != nil {
 		return nil, err
 	}
+	logs, tips := c.parseLogs(own.logs)
 	st := &state{}
 	// An alternate to missing objects only makes git upload-pack fail.
 	alternates := filepath.Join(c.dir, "objects", "info", "alternates")
@@ -152,7 +190,7 @@ func (c *cache) refresh() (*state, error) {
 		return nil, err
 	}
 	for _, id := range ids {
-		tip, err := c.f.Repo(id).Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/log")
+		tip, err := folderTips[id], tipErrs[id]
 		if id == c.self {
 			st.ownTip = tip
 		}
@@ -165,7 +203,7 @@ func (c *cache) refresh() (*state, error) {
 			warn("keeping the earlier state of checkout %s: %v", id, err)
 		}
 	}
-	if st.split, err = c.checkSelf(tips[c.self]); err != nil {
+	if st.split, err = c.checkSelf(own.self, tips[c.self]); err != nil {
 		return nil, err
 	}
 	for _, evs := range logs {
@@ -179,32 +217,39 @@ func (c *cache) refresh() (*state, error) {
 	return st, err
 }
 
-// dropTmpRefs deletes the tmp refs a killed fetch left behind.
-func (c *cache) dropTmpRefs() error {
-	out, err := c.Run("for-each-ref", "--format=delete %(refname)", "refs/syncfolder/tmp/")
-	if err != nil || out == "" {
-		return err
+// dropRefs deletes refs, such as the tmp refs a killed fetch left behind.
+func (c *cache) dropRefs(refs []string) error {
+	if len(refs) == 0 {
+		return nil
 	}
-	_, err = c.Pipe(out+"\n", "update-ref", "--stdin")
+	_, err := c.Pipe("delete "+strings.Join(refs, "\ndelete ")+"\n", "update-ref", "--stdin")
 	return err
 }
 
 // cachedLogs reads the cache's copies of the checkouts' logs: their events by
 // checkout and their tips. It writes nothing.
 func (c *cache) cachedLogs() (map[string][]eventlog.Event, map[string]string, error) {
-	out, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", logsPrefix)
+	own, err := c.ownRefs()
 	if err != nil {
 		return nil, nil, err
 	}
-	logs, tips := map[string][]eventlog.Event{}, map[string]string{}
-	for line := range strings.Lines(out) {
-		id, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
-		tips[id] = tip
+	logs, tips := c.parseLogs(own.logs)
+	return logs, tips, nil
+}
+
+// parseLogs parses the cached logs with the given tips by checkout ID; it
+// returns their events and a copy of the tips.
+func (c *cache) parseLogs(tips map[string]string) (map[string][]eventlog.Event, map[string]string) {
+	logs := map[string][]eventlog.Event{}
+	for id, tip := range tips {
+		var err error
 		if logs[id], err = c.log(id, tip); err != nil {
 			warn("ignoring checkout %s with an unreadable log: %v", id, err)
 		}
 	}
-	return logs, tips, nil
+	copied := map[string]string{}
+	maps.Copy(copied, tips)
+	return logs, copied
 }
 
 // combine computes the view of the logs.
@@ -279,16 +324,16 @@ func (c *cache) accept(id string, logs map[string][]eventlog.Event) (string, err
 	return tip, nil
 }
 
-// checkSelf moves refs/syncfolder/self to the own log if that descends from
-// it; otherwise another copy of this checkout pushed, and it reports a split.
-func (c *cache) checkSelf(own string) (split bool, err error) {
+// checkSelf moves refs/syncfolder/self from self to the own log if that
+// descends from it; otherwise another copy of this checkout pushed, and it
+// reports a split.
+func (c *cache) checkSelf(self, own string) (split bool, err error) {
 	if own == "" {
 		return false, nil
 	}
-	self, err := c.Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/self")
 	switch {
-	case err != nil || self == own:
-		return false, err
+	case self == own:
+		return false, nil
 	case self == "":
 		_, err = c.Run("update-ref", "refs/syncfolder/self", own)
 		return false, err
@@ -340,14 +385,14 @@ func (c *cache) writeView(v eventlog.View) error {
 		warn("%s", line)
 	}
 	want := v.Values()
-	created, err := syncRefs(c.Repo, want)
+	created, stored, err := syncRefs(c.Repo, want)
 	if err != nil {
-		created, err = syncRefsEach(c.Repo, want)
+		created, stored, err = syncRefsEach(c.Repo, want)
 		if err != nil {
 			return err
 		}
 	}
-	head, hasHead, err := setHead(c.Repo, v)
+	head, hasHead, err := setHead(c.Repo, v, stored)
 	if err != nil {
 		return err
 	}
@@ -374,14 +419,10 @@ func (c *cache) writeView(v eventlog.View) error {
 	return nil
 }
 
-// setHead points g's HEAD at the view HEAD if stored, else a stored branch;
-// without one, HEAD keeps its old target.
-func setHead(g git.Repo, v eventlog.View) (eventlog.RefName, bool, error) {
+// setHead points g's HEAD at the view HEAD if cur, g's refs, holds its
+// target, else at a branch cur holds; without one, HEAD keeps its old target.
+func setHead(g git.Repo, v eventlog.View, cur map[eventlog.RefName]eventlog.Value) (eventlog.RefName, bool, error) {
 	want := v.Values()
-	cur, err := refs(g)
-	if err != nil {
-		return eventlog.RefName{}, false, err
-	}
 	if value, ok := want[eventlog.Head]; ok {
 		if target, ok := value.Ref(); ok {
 			if targetValue, ok := want[target]; ok && cur[target] == targetValue {
@@ -504,16 +545,20 @@ func revs(prefix string, evs []eventlog.Event) string {
 }
 
 // syncRefsEach applies want one ref at a time, skipping refs that cannot be
-// stored, so one bad name cannot block the rest.
-func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]eventlog.RefName, error) {
+// stored, so one bad name cannot block the rest. Like syncRefs, it returns the
+// refs it created and the object values now stored.
+func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
 	cur, err := refs(g)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	stored := maps.Clone(cur)
 	for ref := range cur {
 		if _, ok := want[ref]; !ok && !ref.IsHEAD() {
 			if _, err := g.Run("update-ref", "-d", ref.String()); err != nil {
 				warn("cannot delete ref %q: %v", ref.String(), err)
+			} else {
+				delete(stored, ref)
 			}
 		}
 	}
@@ -532,11 +577,17 @@ func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]event
 			warn("cannot store ref %q: %v", ref.String(), err)
 			continue
 		}
+		// refs reports a symbolic ref as its target's object, never as want.
+		if v.IsObject() {
+			stored[ref] = v
+		} else {
+			delete(stored, ref)
+		}
 		if _, ok := cur[ref]; !ok {
 			created = append(created, ref)
 		}
 	}
-	return created, nil
+	return created, stored, nil
 }
 
 // refs returns the refs under refs/ outside refs/syncfolder/, and HEAD's target.
@@ -572,11 +623,12 @@ func refs(g git.Repo) (map[eventlog.RefName]eventlog.Value, error) {
 }
 
 // syncRefs makes a repo's refs equal want (HEAD is never deleted), running
-// extra update-ref commands in the same transaction; it returns the refs it created.
-func syncRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, extra ...string) ([]eventlog.RefName, error) {
+// extra update-ref commands in the same transaction; it returns the refs it
+// created and the object values now stored, as refs would read them.
+func syncRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, extra ...string) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
 	cur, err := refs(g)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var deletes, updates []string
 	created, symrefs := []eventlog.RefName(nil), map[eventlog.RefName]eventlog.RefName{}
@@ -603,19 +655,26 @@ func syncRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, extra ...str
 	// transaction, so delete first; everything else stays in one transaction.
 	if len(deletes) > 0 {
 		if _, err := g.Pipe(strings.Join(deletes, "\n")+"\n", "update-ref", "--stdin"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	cmds := append(extra, updates...)
 	if len(cmds) > 0 {
 		if _, err := g.Pipe(strings.Join(cmds, "\n")+"\n", "update-ref", "--stdin"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	for ref, target := range symrefs {
 		if _, err := g.Run("symbolic-ref", ref.String(), target.String()); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return created, nil
+	// refs reports a symbolic ref as its target's object, never as want.
+	stored := map[eventlog.RefName]eventlog.Value{}
+	for ref, v := range want {
+		if v.IsObject() {
+			stored[ref] = v
+		}
+	}
+	return created, stored, nil
 }

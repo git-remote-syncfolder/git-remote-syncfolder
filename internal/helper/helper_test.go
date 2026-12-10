@@ -1252,7 +1252,11 @@ func TestSetHeadSkipsConflictNames(t *testing.T) {
 	if _, ok := v.Names[testRef(t, "refs/heads/a-B")]; !ok {
 		t.Fatalf("view has no conflict name a-B: %v", v.Names)
 	}
-	if head, ok, err := setHead(g, v); err != nil {
+	cur, err := refs(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head, ok, err := setHead(g, v, cur); err != nil {
 		t.Fatal(err)
 	} else if ok {
 		t.Fatalf("HEAD set to %s, want none", head)

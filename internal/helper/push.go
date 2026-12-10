@@ -385,18 +385,19 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, pos
 	}
 	logRef := "refs/syncfolder/log"
 	old := cmp.Or(ownTip, strings.Repeat("0", len(ev.ID)))
-	if _, err = syncRefs(g, want, "update "+logRef+" "+ev.ID+" "+old); err != nil {
+	_, stored, err := syncRefs(g, want, "update "+logRef+" "+ev.ID+" "+old)
+	if err != nil {
 		// The event log is mandatory; plain refs are only a recovery snapshot.
 		if cur, _ := g.Run("for-each-ref", "--format=%(objectname)", logRef); cur != ev.ID {
 			if _, err := g.Run("update-ref", logRef, ev.ID, old); err != nil {
 				return err
 			}
 		}
-		if _, err := syncRefsEach(g, want); err != nil {
+		if _, stored, err = syncRefsEach(g, want); err != nil {
 			return err
 		}
 	}
-	if _, _, err := setHead(g, post); err != nil {
+	if _, _, err := setHead(g, post, stored); err != nil {
 		warn("push recorded, but setting HEAD in the checkout's snapshot failed: %v", err)
 	}
 	return nil
