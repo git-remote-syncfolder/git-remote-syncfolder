@@ -96,6 +96,9 @@ func TestParseChangesRejectsMalformed(t *testing.T) {
 		"packed-refs updated to " + o1 + "\n",
 		"refs/heads/main updated to deadbeef\n",
 		"refs/heads/main updated to " + strings.ToUpper(strings.Repeat("a", 40)) + "\n",
+		// One value per ref, so the order of an event's entries is total.
+		"refs/heads/main updated to " + o1 + "\nrefs/heads/main updated to " + o2 + "\n",
+		"refs/heads/main updated to " + o1 + "\nrefs/heads/main deleted\n",
 	} {
 		if _, err := Parse(msg, "sha1"); err == nil {
 			t.Errorf("Parse(%q) succeeded", msg)

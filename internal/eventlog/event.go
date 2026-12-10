@@ -207,9 +207,11 @@ func Format(cs []Change) string {
 	return b.String()
 }
 
-// Parse parses an event commit message for the given object format.
+// Parse parses an event commit message for the given object format. A ref
+// appears at most once, so an event's entries are totally ordered by ref.
 func Parse(msg, format string) ([]Change, error) {
 	var cs []Change
+	seen := map[RefName]bool{}
 	for line := range strings.Lines(msg) {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -221,6 +223,10 @@ func Parse(msg, format string) ([]Change, error) {
 		if err != nil {
 			return nil, fmt.Errorf("event line %q: %w", line, err)
 		}
+		if seen[ref] {
+			return nil, fmt.Errorf("event line %q: %s appears twice", line, ref.name)
+		}
+		seen[ref] = true
 		parts := strings.Split(rest, ", ")
 		f := strings.Fields(parts[0])
 		c := Change{Ref: ref}
