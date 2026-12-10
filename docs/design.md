@@ -39,6 +39,7 @@ So it arrives completely or not at all.
 The sync tool may deliver a log before its objects.
 The helper uses a checkout's log only once all its objects are present.
 Until then, it keeps using the last complete one.
+If objects of an accepted log go missing, the helper keeps the refs and fails fetch and push, naming each ref, until they are back.
 
 ## Combining the logs
 

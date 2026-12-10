@@ -32,12 +32,14 @@ type cache struct {
 }
 
 // state is a refreshed cache: all accepted events, their view, the folder tip
-// of the own log, and whether this checkout was copied.
+// of the own log, whether this checkout was copied, and one line per advertised
+// ref whose object has not synced yet.
 type state struct {
-	events []eventlog.Event
-	view   eventlog.View
-	ownTip string
-	split  bool
+	events  []eventlog.Event
+	view    eventlog.View
+	ownTip  string
+	split   bool
+	missing []string
 }
 
 // openCache locks the cache at dir, creating or resetting it to format.
@@ -199,7 +201,11 @@ func (c *cache) refresh() (*state, error) {
 	if st.view, err = c.combine(logs); err != nil {
 		return nil, err
 	}
-	return st, c.writeView(st.view)
+	if err := c.writeView(st.view); err != nil {
+		return nil, err
+	}
+	st.missing, err = c.missing(st.view)
+	return st, err
 }
 
 // dropTmpRefs deletes the tmp refs a killed fetch left behind.
@@ -245,16 +251,13 @@ func (c *cache) combine(logs map[string][]eventlog.Event) (eventlog.View, error)
 // hide the ref that names it.
 type presence struct {
 	eventlog.Ancestry
-	r      git.Repo
-	warned map[eventlog.OID]bool
+	r git.Repo
 }
 
 // newPresence returns ancestry over r that keeps values with missing objects.
-func newPresence(r git.Repo) presence {
-	return presence{Ancestry: git.NewAncestry(r), r: r, warned: map[eventlog.OID]bool{}}
-}
+func newPresence(r git.Repo) presence { return presence{git.NewAncestry(r), r} }
 
-// Commits reports absent objects as commits, warning once per object.
+// Commits reports absent objects as commits.
 func (p presence) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
 	commits, err := p.Ancestry.Commits(ids)
 	if err != nil {
@@ -287,12 +290,42 @@ func (p presence) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
 			continue
 		}
 		commits[id] = true
-		if !p.warned[id] {
-			p.warned[id] = true
-			warn("keeping the value %s: its objects are missing from the folder", abbrev(id.String()))
-		}
 	}
 	return commits, nil
+}
+
+// missing returns, sorted, one line per ref the view advertises whose object
+// the folder has not delivered yet.
+func (c *cache) missing(v eventlog.View) ([]string, error) {
+	targets := v.PushTargets()
+	var in strings.Builder
+	for _, value := range targets {
+		if oid, ok := value.OID(); ok {
+			in.WriteString(oid.String() + "\n")
+		}
+	}
+	if in.Len() == 0 {
+		return nil, nil
+	}
+	out, err := c.Pipe(in.String(), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return nil, err
+	}
+	absent := map[string]bool{}
+	for line := range strings.Lines(out) {
+		if id, kind, _ := strings.Cut(strings.TrimSpace(line), " "); kind == "missing" {
+			absent[id] = true
+		}
+	}
+	var lines []string
+	for ref, value := range targets {
+		if oid, ok := value.OID(); ok && absent[oid.String()] {
+			lines = append(lines, fmt.Sprintf("%s: the objects of %s have not synced yet; try again later",
+				Sanitize(shortRef(ref.String())), abbrev(oid.String())))
+		}
+	}
+	slices.Sort(lines)
+	return lines, nil
 }
 
 // accept fetches the log of checkout id and takes it once all its values are present.

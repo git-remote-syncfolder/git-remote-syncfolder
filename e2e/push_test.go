@@ -633,9 +633,9 @@ func TestPartialClonePush(t *testing.T) {
 	}
 }
 
-// TestImportFailureAbortsPush: when an advertised object cannot be imported,
-// the session fails instead of reopening the fetch-first hole.
-func TestImportFailureAbortsPush(t *testing.T) {
+// TestMissingObjectAbortsPush: when an advertised object is missing from the
+// folder, the push fails before importing, instead of going unchecked.
+func TestMissingObjectAbortsPush(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
@@ -661,13 +661,13 @@ func TestImportFailureAbortsPush(t *testing.T) {
 	before := w.logTip(b)
 	out, err := w.run(b.work, "git", "push", "origin", "main")
 	if err == nil {
-		t.Fatalf("push with a failing import succeeded: %s", out)
+		t.Fatalf("push with a missing object succeeded: %s", out)
 	}
-	if !strings.Contains(out, "importing objects for push") {
-		t.Fatalf("push error does not mention the import:\n%s", out)
+	if !strings.Contains(out, "main: the objects of "+x[:7]+" have not synced yet") {
+		t.Fatalf("push error does not name the unsynced ref:\n%s", out)
 	}
 	if w.logTip(b) != before {
-		t.Fatal("failed import recorded an event")
+		t.Fatal("failed push recorded an event")
 	}
 }
 

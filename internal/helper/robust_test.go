@@ -12,14 +12,20 @@ import (
 
 // TestRobustMissingObjectsKeepView: a cache whose folder has not delivered the
 // shared objects yet keeps its last view instead of reporting the cached values
-// as non-commits, which would delete the cache's refs.
+// as non-commits, which would delete the cache's refs. Fetch and push fail early
+// with one message per affected ref.
 func TestRobustMissingObjectsKeepView(t *testing.T) {
 	root := isolate(t)
 	f := folder.Folder(filepath.Join(root, "folder"))
 	a, b := newCheckout(t, filepath.Join(root, "a"), string(f)), newCheckout(t, filepath.Join(root, "b"), string(f))
 	x := a.commit("x")
 	a.mustPush(branch("main"))
-	want := map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x}
+	gitIn(t, a.dir, "branch", "feature")
+	a.mustPush(branch("feature"))
+	gitIn(t, a.dir, "tag", "-a", "v1", "-m", "v1")
+	v1 := gitIn(t, a.dir, "rev-parse", "refs/tags/v1")
+	a.mustPush(pushSpec{"refs/tags/v1", "refs/tags/v1"})
+	want := map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x, "refs/heads/feature": x, "refs/tags/v1": v1}
 	expectRefs(t, b.list(), want)
 	y := a.commit("y")
 	a.mustPush(branch("main"))
@@ -32,15 +38,61 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 	if err := os.Rename(f.Path("objects"), aside); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Rename(aside, f.Path("objects"))
 	old := stderr
 	var buf strings.Builder
 	stderr = &buf
 	defer func() { stderr = old }()
-	expectRefs(t, b.list(), want)
-	if !strings.Contains(buf.String(), "objects are missing") {
-		t.Fatalf("missing warning: %q", buf.String())
+
+	// Both a fetch and a push fail before advertising anything.
+	h := b.session()
+	defer h.close()
+	missing := map[string]string{
+		"feature": "feature: the objects of " + x[:7] + " have not synced yet; try again later",
+		"main":    "main: the objects of " + y[:7] + " have not synced yet; try again later",
+		"v1":      "refs/tags/v1: the objects of " + v1[:7] + " have not synced yet; try again later",
 	}
+	for _, arg := range []string{"", "for-push"} {
+		var out strings.Builder
+		err := h.list(arg, &out)
+		if out.Len() != 0 {
+			t.Fatalf("list %q advertised %q", arg, out.String())
+		}
+		for ref, line := range missing {
+			if err == nil || !strings.Contains(err.Error(), line) {
+				t.Fatalf("list %q: %v, want %q", arg, err, line)
+			}
+			if strings.Count(err.Error(), line) != 1 {
+				t.Fatalf("list %q names %s twice: %v", arg, ref, err)
+			}
+		}
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("list warned besides failing: %q", buf.String())
+	}
+
+	// --status shows the state and warns the same lines.
+	if _, err := readView(filepath.Join(b.dir, ".git", "syncfolder", b.id())); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range missing {
+		if strings.Count(buf.String(), line) != 1 {
+			t.Fatalf("readView warnings %q lack %q once", buf.String(), line)
+		}
+	}
+
+	// The view keeps its refs, even though their objects are absent.
+	cache := git.Bare(filepath.Join(b.dir, ".git", "syncfolder", b.id()))
+	if out, err := cache.Run("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"); err != nil ||
+		!strings.Contains(out, "refs/heads/main "+y) || !strings.Contains(out, "refs/heads/feature "+x) {
+		t.Fatalf("cache refs shrank: %q, %v", out, err)
+	}
+
+	// Once the objects arrive, listing works again.
+	h.close()
+	if err := os.Rename(aside, f.Path("objects")); err != nil {
+		t.Fatal(err)
+	}
+	expectRefs(t, b.list(), want)
 }
 
 // TestRobustStaleTmpRefCleanedUp: a tmp ref left by a killed fetch is gone

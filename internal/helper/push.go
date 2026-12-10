@@ -260,6 +260,10 @@ func (h *helper) apply(specs []pushSpec) error {
 	}
 	if err := h.refresh(); err != nil {
 		warn("push recorded, but refreshing the cache failed: %v", err)
+	} else {
+		for _, line := range h.st.missing {
+			warn("push recorded; %s", line)
+		}
 	}
 	return nil
 }

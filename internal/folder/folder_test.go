@@ -104,6 +104,23 @@ func TestFolderUsable(t *testing.T) {
 	if err := f.Usable(); err != nil {
 		t.Fatalf("initialized folder: %v", err)
 	}
+
+	// The folder's own files without the marker mean an incomplete sync, not a
+	// foreign folder: its README.txt, or checkout repos. A bare repo's objects/
+	// does not count.
+	os.Remove(f.Path(MarkerPrefix + "v2-sha1"))
+	incomplete := "has git-remote-syncfolder files but no marker; the sync may be incomplete"
+	if err := f.Usable(); err == nil || !strings.Contains(err.Error(), incomplete) {
+		t.Fatalf("folder with README.txt but no marker: %v", err)
+	}
+	os.Remove(f.Path("README.txt"))
+	if err := f.Usable(); err == nil || strings.Contains(err.Error(), incomplete) {
+		t.Fatalf("folder with only objects/: %v", err)
+	}
+	os.MkdirAll(f.Path(strings.Repeat("a", 32)+".git"), 0o777)
+	if err := f.Usable(); err == nil || !strings.Contains(err.Error(), incomplete) {
+		t.Fatalf("folder with checkout repos but no marker: %v", err)
+	}
 }
 
 // TestRobustCreateFailsAfterMarker: the marker is the folder's identity, so a

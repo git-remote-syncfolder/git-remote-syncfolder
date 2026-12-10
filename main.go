@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/helper"
@@ -61,8 +62,11 @@ func requireGit() error {
 	return nil
 }
 
-// fatal reports err like Git's helper protocol does.
+// fatal reports err like Git's helper protocol does, one prefixed line per
+// error line.
 func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "git-remote-syncfolder:", helper.Sanitize(err.Error()))
+	for line := range strings.Lines(err.Error()) {
+		fmt.Fprintln(os.Stderr, "git-remote-syncfolder:", helper.Sanitize(strings.TrimSuffix(line, "\n")))
+	}
 	os.Exit(1)
 }

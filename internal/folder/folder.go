@@ -114,6 +114,14 @@ func (f Folder) Usable() error {
 	if format != "" {
 		return nil
 	}
+	// Its README.txt or checkout repos make it a folder whose marker has not synced yet.
+	ids, err := f.IDs()
+	if err != nil {
+		return err
+	}
+	if b, _ := os.ReadFile(f.Path("README.txt")); string(b) == readme || len(ids) > 0 {
+		return fmt.Errorf("%s has git-remote-syncfolder files but no marker; the sync may be incomplete", f)
+	}
 	return fmt.Errorf("%s exists but is not a git-remote-syncfolder folder; choose a new path", f)
 }
 

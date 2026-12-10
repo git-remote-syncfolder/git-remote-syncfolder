@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -161,6 +162,18 @@ func (h *helper) refresh() (err error) {
 	return err
 }
 
+// refreshComplete refreshes the cache and fails while an advertised object has
+// not synced yet, since Git could neither fetch nor check a push against it.
+func (h *helper) refreshComplete() error {
+	if err := h.refresh(); err != nil {
+		return err
+	}
+	if len(h.st.missing) > 0 {
+		return errors.New(strings.Join(h.st.missing, "\n"))
+	}
+	return nil
+}
+
 // warnMissingFolder reports a folder without a marker, which reads as empty.
 func (h *helper) warnMissingFolder() error {
 	format, err := h.f.Format()
@@ -272,7 +285,7 @@ func (h *helper) option(arg string) string {
 // can be cloned or added as a remote before its first push. The cache stays
 // locked while upload-pack runs, so no refresh resets it under the transfer.
 func (h *helper) uploadPack(out *bufio.Writer) error {
-	if err := h.refresh(); err != nil {
+	if err := h.refreshComplete(); err != nil {
 		return err
 	}
 	if err := h.warnMissingFolder(); err != nil {
@@ -292,7 +305,7 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 // locked until the push ends. HEAD is not advertised for push: only the helper
 // sets it, on the first push.
 func (h *helper) list(arg string, out io.Writer) error {
-	if err := h.refresh(); err != nil {
+	if err := h.refreshComplete(); err != nil {
 		return err
 	}
 	if format := h.format(); format != "" {

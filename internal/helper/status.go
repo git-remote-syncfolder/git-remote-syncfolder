@@ -71,7 +71,15 @@ func readView(dir string) (eventlog.View, error) {
 	if err != nil {
 		return eventlog.View{}, err
 	}
-	return c.combine(logs)
+	v, err := c.combine(logs)
+	if err != nil {
+		return eventlog.View{}, err
+	}
+	missing, err := c.missing(v)
+	for _, line := range missing {
+		warn("%s", line)
+	}
+	return v, err
 }
 
 // printStatus writes HEAD, then each shown name with its value, push date and

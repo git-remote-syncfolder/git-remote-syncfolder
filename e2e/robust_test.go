@@ -14,14 +14,15 @@ import (
 )
 
 // TestRobustMissingObjectsKeepRemoteBranches: a fetch whose folder has not
-// delivered the shared objects yet keeps the remote-tracking branches; a value
-// with missing objects must not read as a non-commit.
+// delivered the shared objects yet keeps the remote-tracking branches and fails
+// early with one message per affected ref; a value with missing objects must not
+// read as a non-commit.
 func TestRobustMissingObjectsKeepRemoteBranches(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
-	w.pushCommit(a, "x")
+	x := w.pushCommit(a, "x")
 	w.git(a.work, "branch", "feature")
 	w.git(a.work, "push", "origin", "feature")
 	w.sync(a.folder, b.folder)
@@ -39,20 +40,49 @@ func TestRobustMissingObjectsKeepRemoteBranches(t *testing.T) {
 	if err := os.Rename(objects, aside); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Rename(aside, objects)
+	missing := func(ref, oid string) string {
+		return ref + ": the objects of " + oid[:7] + " have not synced yet; try again later"
+	}
+	checkMissing := func(what, stderr string) {
+		t.Helper()
+		for _, want := range []string{missing("main", y), missing("feature", x)} {
+			if !strings.Contains(stderr, want) {
+				t.Fatalf("%s without the shared objects does not report %q:\n%s", what, want, stderr)
+			}
+			if strings.Count(stderr, want) != 1 {
+				t.Fatalf("%s reports %q twice:\n%s", what, want, stderr)
+			}
+		}
+	}
 
 	stdout, stderr, err := w.gitSplit(b.work, "fetch", "origin")
-	if err != nil {
-		t.Fatalf("fetch without the shared objects: %v\n%s", err, stderr)
+	if err == nil {
+		t.Fatalf("fetch without the shared objects succeeded:\n%s\n%s", stdout, stderr)
 	}
+	checkMissing("fetch", stderr)
 	if out, err := w.run(b.work, "git", "rev-parse", "--verify", "origin/main"); err != nil || strings.TrimSpace(out) != y {
-		t.Fatalf("origin/main = %q, %v after the fetch, want %s\n%s", strings.TrimSpace(out), err, y, stdout)
+		t.Fatalf("origin/main = %q, %v after the fetch, want %s", strings.TrimSpace(out), err, y)
 	}
-	if out, err := w.run(b.work, "git", "rev-parse", "--verify", "origin/feature"); err != nil || strings.TrimSpace(out) == "" {
-		t.Fatalf("origin/feature was pruned: %v\n%s", err, out)
+	if out, err := w.run(b.work, "git", "rev-parse", "--verify", "origin/feature"); err != nil || strings.TrimSpace(out) != x {
+		t.Fatalf("origin/feature = %q, %v after the fetch, want %s", strings.TrimSpace(out), err, x)
 	}
-	if !strings.Contains(stderr, "objects are missing") {
-		t.Fatalf("missing warning on fetch:\n%s", stderr)
+
+	// All pushes block, even one of an unrelated branch.
+	w.git(b.work, "checkout", "-q", "-b", "unrelated")
+	z := w.commit(b, "z")
+	_, stderr, err = w.gitSplit(b.work, "push", "origin", "unrelated")
+	if err == nil {
+		t.Fatalf("push without the shared objects succeeded:\n%s", stderr)
+	}
+	checkMissing("push", stderr)
+
+	// Once the objects arrive, the same push succeeds.
+	if err := os.Rename(aside, objects); err != nil {
+		t.Fatal(err)
+	}
+	w.git(b.work, "push", "origin", "unrelated")
+	if got := w.lsRemote(b.work, "origin")["refs/heads/unrelated"]; got != z {
+		t.Fatalf("unrelated = %q after the push, want %s", got, z)
 	}
 }
 
