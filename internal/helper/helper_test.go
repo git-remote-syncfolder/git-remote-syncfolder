@@ -2,6 +2,7 @@ package helper
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -56,12 +57,13 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 type checkout struct {
 	t           *testing.T
 	dir, folder string
+	stderr      io.Writer // where its sessions warn; nil is os.Stderr
 }
 
 func newCheckout(t *testing.T, dir, folder string, initArgs ...string) checkout {
 	gitIn(t, filepath.Dir(dir), append(append([]string{"init", "-q"}, initArgs...), dir)...)
 	gitIn(t, dir, "remote", "add", "origin", "syncfolder::"+folder)
-	return checkout{t, dir, folder}
+	return checkout{t: t, dir: dir, folder: folder}
 }
 
 func (c checkout) commit(msg string) string {
@@ -78,7 +80,7 @@ func (c checkout) work() git.Repo { return git.Working.With("GIT_DIR=" + filepat
 // session starts a helper session as Git would for this checkout.
 func (c checkout) session() *helper {
 	c.t.Helper()
-	h, err := newHelper(c.work(), "origin", c.folder)
+	h, err := newHelper(c.work(), c.stderr, "origin", c.folder)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -291,7 +293,7 @@ func TestPushRefusals(t *testing.T) {
 	if err := c.push(branch("main")); err == nil || !strings.Contains(err.Error(), "sha1") {
 		t.Fatalf("push with another object format: %v", err)
 	}
-	h, _ := newHelper(git.Working, "syncfolder::"+f, f)
+	h, _ := newHelper(git.Working, nil, "syncfolder::"+f, f)
 	defer h.close()
 	list(t, h)
 	if err := h.apply([]pushSpec{branch("main")}); err == nil {
@@ -310,7 +312,7 @@ func TestCopiedCheckoutTakesNewID(t *testing.T) {
 
 	copyTree(t, a.dir, filepath.Join(root, "a2"))
 	copyTree(t, string(f1), string(f2))
-	a2 := checkout{t, filepath.Join(root, "a2"), string(f2)}
+	a2 := checkout{t: t, dir: filepath.Join(root, "a2"), folder: string(f2)}
 	gitIn(t, a2.dir, "remote", "set-url", "origin", "syncfolder::"+string(f2))
 	y := a.commit("y")
 	a.mustPush(branch("main"))
@@ -357,7 +359,7 @@ func TestCopiedCheckoutLostDeleteFreesName(t *testing.T) {
 
 	copyTree(t, a.dir, filepath.Join(root, "a2"))
 	copyTree(t, string(f1), string(f2))
-	a2 := checkout{t, filepath.Join(root, "a2"), string(f2)}
+	a2 := checkout{t: t, dir: filepath.Join(root, "a2"), folder: string(f2)}
 	gitIn(t, a2.dir, "remote", "set-url", "origin", "syncfolder::"+string(f2))
 	a2.mustPush(pushSpec{"", "refs/heads/tmp/a"})
 
@@ -458,6 +460,7 @@ func TestRejectedRefRejectsWholePush(t *testing.T) {
 }
 
 func TestPushSkipsUnwritablePlainRef(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := folder.Folder(filepath.Join(root, "folder"))
 	a := newCheckout(t, filepath.Join(root, "a"), string(f))
@@ -476,10 +479,8 @@ func TestPushSkipsUnwritablePlainRef(t *testing.T) {
 	gitIn(t, a.dir, "branch", "blocked", y)
 	gitIn(t, a.dir, "branch", "ok", y)
 
-	old := stderr
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
+	a.stderr = &buf
 	if err := a.push(branch("blocked"), branch("ok")); err != nil {
 		t.Fatalf("push with one unwritable plain ref: %v", err)
 	}
@@ -611,6 +612,7 @@ func TestOpenCacheRecoversBrokenRefs(t *testing.T) {
 }
 
 func TestCacheWriteSkipsUnwritableRef(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a := newCheckout(t, filepath.Join(root, "a"), f)
@@ -630,10 +632,8 @@ func TestCacheWriteSkipsUnwritableRef(t *testing.T) {
 	gitIn(t, a.dir, "branch", "ok", x)
 	a.mustPush(branch("blocked"), branch("ok"))
 
-	old := stderr
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
+	b.stderr = &buf
 	for range 2 {
 		h := b.session()
 		got := listForPush(t, h)
@@ -774,6 +774,7 @@ func TestLogRejectsInvalidEvents(t *testing.T) {
 }
 
 func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a := newCheckout(t, filepath.Join(root, "a"), f)
@@ -793,10 +794,8 @@ func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	old := stderr
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
+	b.stderr = &buf
 	h := b.session()
 	defer h.close()
 	if err := h.refresh(); err != nil {
@@ -1055,21 +1054,17 @@ func TestPushResultSanitizes(t *testing.T) {
 }
 
 func TestWarnSanitizes(t *testing.T) {
-	old := stderr
+	t.Parallel()
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
-	warn("checkout %s: %v", "x\x1b[2Jy", "boom\x07")
+	warnTo(&buf, "checkout %s: %v", "x\x1b[2Jy", "boom\x07")
 	if strings.ContainsAny(buf.String(), "\x1b\x07") {
 		t.Fatalf("warn printed control characters: %q", buf.String())
 	}
 }
 
 func TestDivergedBlockSanitizesName(t *testing.T) {
-	old := stderr
+	t.Parallel()
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
 
 	events := []eventlog.Event{
 		{ID: "e1", Checkout: "other", Name: "evil\x1b[2J\x07\u202e\nname", Date: 2000000000,
@@ -1078,7 +1073,7 @@ func TestDivergedBlockSanitizesName(t *testing.T) {
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
+	(&cache{self: "myid", stderr: &buf}).diverged(v, testRef(t, "refs/heads/main"))
 
 	out := buf.String()
 	for _, bad := range []string{"\x1b", "\x07", "\u202e"} {
@@ -1092,10 +1087,8 @@ func TestDivergedBlockSanitizesName(t *testing.T) {
 }
 
 func TestDivergedBlock(t *testing.T) {
-	old := stderr
+	t.Parallel()
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
 
 	events := []eventlog.Event{
 		{ID: "e1", Checkout: "other", Name: "other-host:/Users/m/proj", Date: 2000000000,
@@ -1104,7 +1097,7 @@ func TestDivergedBlock(t *testing.T) {
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
+	(&cache{self: "myid", stderr: &buf}).diverged(v, testRef(t, "refs/heads/main"))
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
 	if len(lines) != 4 {
@@ -1134,10 +1127,8 @@ func TestDivergedBlock(t *testing.T) {
 }
 
 func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
-	old := stderr
+	t.Parallel()
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
 
 	// A and B push the same commit; C diverges and loses. A's entry has the
 	// same value as the winner, so it has no conflict name and must be omitted.
@@ -1150,7 +1141,7 @@ func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "C"}).diverged(v, testRef(t, "refs/heads/main"))
+	(&cache{self: "C", stderr: &buf}).diverged(v, testRef(t, "refs/heads/main"))
 
 	out := buf.String()
 	if !strings.Contains(out, "main diverged") {
@@ -1168,10 +1159,8 @@ func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
 }
 
 func TestDivergedAlignsNonASCII(t *testing.T) {
-	old := stderr
+	t.Parallel()
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
 
 	events := []eventlog.Event{
 		{ID: "e1", Checkout: "myid", Name: "host:/Müller", Date: 2000000000,
@@ -1180,7 +1169,7 @@ func TestDivergedAlignsNonASCII(t *testing.T) {
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
+	(&cache{self: "myid", stderr: &buf}).diverged(v, testRef(t, "refs/heads/main"))
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
 	if len(lines) != 3 {
@@ -1200,10 +1189,8 @@ func TestDivergedAlignsNonASCII(t *testing.T) {
 }
 
 func TestDivergedQuiet(t *testing.T) {
-	old := stderr
+	t.Parallel()
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
 
 	events := []eventlog.Event{
 		{ID: "e1", Checkout: "other", Name: "other-host:/Users/m/proj", Date: 2000000000,
@@ -1212,7 +1199,7 @@ func TestDivergedQuiet(t *testing.T) {
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
 	v := eventlog.Combine(events, noAncestry{})
-	(&cache{self: "myid", quiet: true}).diverged(v, testRef(t, "refs/heads/main"))
+	(&cache{self: "myid", quiet: true, stderr: &buf}).diverged(v, testRef(t, "refs/heads/main"))
 	if buf.String() != "" {
 		t.Fatalf("quiet block printed: %q", buf.String())
 	}

@@ -45,14 +45,14 @@ func Status(args []string) error {
 		if err := r.requireCache(); err != nil {
 			return err
 		}
-		if v, err = readView(r.cache); err != nil {
+		if v, err = readView(r.cache, nil); err != nil {
 			return err
 		}
 	}
 	fmt.Printf("%s  %s  (this checkout: %s..)\nas of the last fetch or push; git fetch %s updates it\n\n",
 		Sanitize(r.name), Sanitize(r.url), abbrev(r.id), Sanitize(r.name))
 	if format == "" {
-		warn("%s does not exist yet; the first push creates it", path)
+		warnTo(nil, "%s does not exist yet; the first push creates it", path)
 		return nil
 	}
 	printStatus(os.Stdout, v, r.id)
@@ -60,9 +60,9 @@ func Status(args []string) error {
 }
 
 // readView combines the logs in the cache at dir, as its last refresh did,
-// without changing it.
-func readView(dir string) (eventlog.View, error) {
-	c := &cache{Repo: git.Bare(dir)}
+// without changing it; it warns on stderr, or os.Stderr if nil.
+func readView(dir string, stderr io.Writer) (eventlog.View, error) {
+	c := &cache{Repo: git.Bare(dir), stderr: stderr}
 	var err error
 	if c.format, err = c.Run("rev-parse", "--show-object-format"); err != nil {
 		return eventlog.View{}, err
@@ -74,7 +74,7 @@ func readView(dir string) (eventlog.View, error) {
 	v := c.combine(logs)
 	missing, err := c.missing(v)
 	for _, line := range missing {
-		warn("%s", line)
+		c.warn("%s", line)
 	}
 	return v, err
 }

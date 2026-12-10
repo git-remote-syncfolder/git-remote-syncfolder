@@ -16,6 +16,7 @@ import (
 // shared objects yet keeps its last view and refs. Fetch and push fail early
 // with one message per affected ref.
 func TestRobustMissingObjectsKeepView(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := folder.Folder(filepath.Join(root, "folder"))
 	a, b := newCheckout(t, filepath.Join(root, "a"), string(f)), newCheckout(t, filepath.Join(root, "b"), string(f))
@@ -39,10 +40,8 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 	if err := os.Rename(f.Path("objects"), aside); err != nil {
 		t.Fatal(err)
 	}
-	old := stderr
 	var buf strings.Builder
-	stderr = &buf
-	defer func() { stderr = old }()
+	b.stderr = &buf
 
 	// Both a fetch and a push fail before advertising anything.
 	h := b.session()
@@ -72,7 +71,7 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 	}
 
 	// --status shows the state and warns the same lines.
-	if _, err := readView(filepath.Join(b.dir, ".git", "syncfolder", b.id())); err != nil {
+	if _, err := readView(filepath.Join(b.dir, ".git", "syncfolder", b.id()), &buf); err != nil {
 		t.Fatal(err)
 	}
 	for _, line := range missing {
@@ -178,7 +177,7 @@ func TestRobustFailedSplitPushKeepsID(t *testing.T) {
 
 	copyTree(t, a.dir, filepath.Join(root, "a2"))
 	copyTree(t, string(f1), string(f2))
-	a2 := checkout{t, filepath.Join(root, "a2"), string(f2)}
+	a2 := checkout{t: t, dir: filepath.Join(root, "a2"), folder: string(f2)}
 	gitIn(t, a2.dir, "remote", "set-url", "origin", "syncfolder::"+string(f2))
 	y := a.commit("y")
 	a.mustPush(branch("main"))

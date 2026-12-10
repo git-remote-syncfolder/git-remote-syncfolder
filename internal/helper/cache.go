@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ const logsPrefix = "refs/syncfolder/logs/"
 // and the combined view; it is locked while open.
 type cache struct {
 	git.Repo
+	stderr io.Writer // where warnings and the conflict block go; nil is os.Stderr
 	dir    string
 	f      folder.Folder
 	self   string
@@ -86,6 +88,9 @@ func (c *cache) reset(format string) error {
 	_, err = c.Run(args...)
 	return err
 }
+
+// warn prints a warning of the cache's session.
+func (c *cache) warn(format string, a ...any) { warnTo(c.stderr, format, a...) }
 
 // cacheRefs are the cache's own refs: the logs by checkout ID, the own last
 // log, and tmp refs a killed fetch left behind.
@@ -200,7 +205,7 @@ func (c *cache) refresh() (*state, error) {
 			}
 		}
 		if err != nil {
-			warn("keeping the earlier state of checkout %s: %v", id, err)
+			c.warn("keeping the earlier state of checkout %s: %v", id, err)
 		}
 	}
 	if st.split, err = c.checkSelf(own.self, tips[c.self]); err != nil {
@@ -244,7 +249,7 @@ func (c *cache) parseLogs(tips map[string]string) (map[string][]eventlog.Event, 
 	for id, tip := range tips {
 		var err error
 		if logs[id], err = c.log(id, tip); err != nil {
-			warn("ignoring checkout %s with an unreadable log: %v", id, err)
+			c.warn("ignoring checkout %s with an unreadable log: %v", id, err)
 		}
 	}
 	copied := map[string]string{}
@@ -351,7 +356,7 @@ func (c *cache) checkSelf(self, own string) (split bool, err error) {
 			return false, err
 		}
 	}
-	warn("the log of checkout %s does not descend from this checkout's last push, so the checkout was copied; the next push uses a new checkout ID", c.self)
+	c.warn("the log of checkout %s does not descend from this checkout's last push, so the checkout was copied; the next push uses a new checkout ID", c.self)
 	return true, nil
 }
 
@@ -382,12 +387,12 @@ func (c *cache) log(checkout string, args ...string) ([]eventlog.Event, error) {
 // writeView sets the cache refs to the view and reports newly diverged refs.
 func (c *cache) writeView(v eventlog.View) error {
 	for _, line := range viewWarnings(v) {
-		warn("%s", line)
+		c.warn("%s", line)
 	}
 	want := v.Values()
 	created, stored, err := syncRefs(c.Repo, want)
 	if err != nil {
-		created, stored, err = syncRefsEach(c.Repo, want)
+		created, stored, err = syncRefsEach(c.Repo, want, c.stderr)
 		if err != nil {
 			return err
 		}
@@ -399,9 +404,9 @@ func (c *cache) writeView(v eventlog.View) error {
 	// Only HEAD can be ignored.
 	for _, ig := range v.Ignored {
 		if hasHead {
-			warn("%s; using %s", ig.Reason, head.String())
+			c.warn("%s; using %s", ig.Reason, head.String())
 		} else {
-			warn("%s; no branch to use", ig.Reason)
+			c.warn("%s; no branch to use", ig.Reason)
 		}
 	}
 	var diverged []eventlog.RefName
@@ -514,7 +519,7 @@ func (c *cache) diverged(v eventlog.View, ref eventlog.RefName) {
 	if yourPush != "" {
 		fmt.Fprintf(&b, "your push of %s is now %s\n", short, yourPush)
 	}
-	fmt.Fprint(stderr, b.String())
+	fmt.Fprint(orStderr(c.stderr), b.String())
 }
 
 // shortRef drops the refs/heads/ prefix so branches read like Git shows them;
@@ -547,7 +552,7 @@ func revs(prefix string, evs []eventlog.Event) string {
 // syncRefsEach applies want one ref at a time, skipping refs that cannot be
 // stored, so one bad name cannot block the rest. Like syncRefs, it returns the
 // refs it created and the object values now stored.
-func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
+func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value, stderr io.Writer) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
 	cur, err := refs(g)
 	if err != nil {
 		return nil, nil, err
@@ -556,7 +561,7 @@ func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]event
 	for ref := range cur {
 		if _, ok := want[ref]; !ok && !ref.IsHEAD() {
 			if _, err := g.Run("update-ref", "-d", ref.String()); err != nil {
-				warn("cannot delete ref %q: %v", ref.String(), err)
+				warnTo(stderr, "cannot delete ref %q: %v", ref.String(), err)
 			} else {
 				delete(stored, ref)
 			}
@@ -574,7 +579,7 @@ func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]event
 			_, err = g.Run("symbolic-ref", ref.String(), target.String())
 		}
 		if err != nil {
-			warn("cannot store ref %q: %v", ref.String(), err)
+			warnTo(stderr, "cannot store ref %q: %v", ref.String(), err)
 			continue
 		}
 		// refs reports a symbolic ref as its target's object, never as want.

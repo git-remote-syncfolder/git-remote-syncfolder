@@ -270,10 +270,10 @@ func (h *helper) record(c git.Repo, format, ownTip string, ev eventlog.Event, po
 		h.c = nil
 	}
 	if err := h.refresh(); err != nil {
-		warn("push recorded, but refreshing the cache failed: %v", err)
+		h.warn("push recorded, but refreshing the cache failed: %v", err)
 	} else {
 		for _, line := range h.st.missing {
-			warn("push recorded; %s", line)
+			h.warn("push recorded; %s", line)
 		}
 	}
 	return nil
@@ -393,12 +393,12 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, pos
 				return err
 			}
 		}
-		if _, stored, err = syncRefsEach(g, want); err != nil {
+		if _, stored, err = syncRefsEach(g, want, h.stderr); err != nil {
 			return err
 		}
 	}
 	if _, _, err := setHead(g, post, stored); err != nil {
-		warn("push recorded, but setting HEAD in the checkout's snapshot failed: %v", err)
+		h.warn("push recorded, but setting HEAD in the checkout's snapshot failed: %v", err)
 	}
 	return nil
 }

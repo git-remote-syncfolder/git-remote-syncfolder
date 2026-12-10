@@ -24,7 +24,8 @@ import (
 
 // helper serves one remote-helper session for a remote and its folder.
 type helper struct {
-	work   git.Repo // the working repo, as Git set it up for the session
+	work   git.Repo  // the working repo, as Git set it up for the session
+	stderr io.Writer // where warnings and the conflict block go; nil is os.Stderr
 	f      folder.Folder
 	remote string
 	self   string // checkout ID; empty without a named remote
@@ -38,16 +39,13 @@ type helper struct {
 
 // Run serves one remote-helper session on stdin and stdout, as Git starts it.
 func Run(remote, url string) error {
-	h, err := newHelper(git.Working, remote, url)
+	h, err := newHelper(git.Working, nil, remote, url)
 	if err != nil {
 		return err
 	}
 	defer h.close()
 	return h.serve(bufio.NewReader(os.Stdin), bufio.NewWriter(os.Stdout))
 }
-
-// stderr is where warnings and the conflict block go; tests may replace it.
-var stderr io.Writer = os.Stderr
 
 // Sanitize replaces control and format characters with '?' so untrusted
 // names cannot inject terminal escapes; ordinary Unicode is kept.
@@ -60,8 +58,9 @@ func Sanitize(s string) string {
 	}, s)
 }
 
-// warn prints a warning on stderr after sanitizing its arguments.
-func warn(format string, a ...any) {
+// warnTo prints a warning on w, or on stderr if w is nil, after sanitizing its
+// arguments.
+func warnTo(w io.Writer, format string, a ...any) {
 	for i, v := range a {
 		switch v := v.(type) {
 		case string:
@@ -72,17 +71,28 @@ func warn(format string, a ...any) {
 			a[i] = Sanitize(v.String())
 		}
 	}
-	fmt.Fprintf(stderr, "git-remote-syncfolder: "+format+"\n", a...)
+	fmt.Fprintf(orStderr(w), "git-remote-syncfolder: "+format+"\n", a...)
 }
 
-// newHelper prepares a session on the working repo work; a named remote gets a
-// checkout ID on first use.
-func newHelper(work git.Repo, remote, url string) (*helper, error) {
+// orStderr returns w, or os.Stderr if w is nil.
+func orStderr(w io.Writer) io.Writer {
+	if w == nil {
+		return os.Stderr
+	}
+	return w
+}
+
+// warn prints a warning of the session.
+func (h *helper) warn(format string, a ...any) { warnTo(h.stderr, format, a...) }
+
+// newHelper prepares a session on the working repo work that warns on stderr;
+// a named remote gets a checkout ID on first use.
+func newHelper(work git.Repo, stderr io.Writer, remote, url string) (*helper, error) {
 	path, err := folderPath("", url)
 	if err != nil {
 		return nil, err
 	}
-	h := &helper{work: work, f: folder.Folder(path), remote: remote}
+	h := &helper{work: work, stderr: stderr, f: folder.Folder(path), remote: remote}
 	if err := h.f.Usable(); err != nil {
 		return nil, err
 	}
@@ -100,7 +110,7 @@ func newHelper(work git.Repo, remote, url string) (*helper, error) {
 			h.self = id
 			return h, nil
 		}
-		warn("remote.%s has an invalid syncfolderid %q; assigning a new one", remote, id)
+		h.warn("remote.%s has an invalid syncfolderid %q; assigning a new one", remote, id)
 	}
 	if _, err := work.Run("config", "remote."+remote+".prune", "true"); err != nil {
 		return nil, err
@@ -162,6 +172,7 @@ func (h *helper) refresh() (err error) {
 		if h.c, err = openCache(dir, h.f, h.self, h.format()); err != nil {
 			return err
 		}
+		h.c.stderr = h.stderr
 	}
 	h.c.quiet = h.quiet
 	h.st, err = h.c.refresh()
@@ -187,7 +198,7 @@ func (h *helper) warnMissingFolder() error {
 		return err
 	}
 	if format == "" {
-		warn("%s does not exist yet; the first push creates it", string(h.f))
+		h.warn("%s does not exist yet; the first push creates it", string(h.f))
 	}
 	return nil
 }
