@@ -5,14 +5,21 @@ import (
 	"fmt"
 	"os"
 
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/helper"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/version"
 )
+
+// minGitMajor and minGitMinor are the oldest Git with GIT_CONFIG_GLOBAL.
+const minGitMajor, minGitMinor = 2, 32
 
 func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "-v" || os.Args[1] == "--version") {
 		fmt.Println("git-remote-syncfolder", version.Display())
 		return
+	}
+	if err := requireGit(); err != nil {
+		fatal(err)
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "--status" {
 		if len(os.Args) != 3 {
@@ -31,6 +38,18 @@ func main() {
 	if err := helper.Run(os.Args[1], os.Args[2]); err != nil {
 		fatal(err)
 	}
+}
+
+// requireGit aborts on a Git older than the minimum or an unreadable version.
+func requireGit() error {
+	v, major, minor, err := git.Version()
+	if err != nil {
+		return fmt.Errorf("needs Git %d.%d or newer: %w", minGitMajor, minGitMinor, err)
+	}
+	if major < minGitMajor || major == minGitMajor && minor < minGitMinor {
+		return fmt.Errorf("needs Git %d.%d or newer; found %s", minGitMajor, minGitMinor, v)
+	}
+	return nil
 }
 
 // fatal reports err like Git's helper protocol does.

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1428,8 +1429,12 @@ func TestFormatMismatch(t *testing.T) {
 
 	b.init(w, sha256)
 	w.commit(b, "y")
+	before := folderSnapshot(t, b.folder)
 	if out, err := w.run(b.work, "git", "push", "origin", "main"); err == nil {
 		t.Fatalf("push with mismatched format succeeded: %s", out)
+	}
+	if after := folderSnapshot(t, b.folder); !maps.Equal(before, after) {
+		t.Fatal("mismatched push wrote to the folder")
 	}
 	if out, err := w.run(b.work, "git", "fetch", "origin"); err == nil {
 		t.Fatalf("fetch with mismatched format succeeded: %s", out)

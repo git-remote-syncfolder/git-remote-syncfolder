@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -73,31 +74,82 @@ func (r Repo) Pipe(stdin string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// With returns r with extra environment variables.
+// With returns r with extra environment variables; a repo without an explicit
+// env inherits the process environment, so start from it.
 func (r Repo) With(extra ...string) Repo {
-	return Repo{r.dir, append(slices.Clip(r.env), extra...)}
+	env := r.env
+	if env == nil {
+		env = os.Environ()
+	}
+	return Repo{r.dir, append(slices.Clip(env), extra...)}
 }
 
 // AtLeast reports whether the installed Git is at least major.minor.
 func AtLeast(major, minor int) bool {
-	v := version()
-	return v[0] > major || v[0] == major && v[1] >= minor
+	_, gotMajor, gotMinor, err := Version()
+	return err == nil && (gotMajor > major || gotMajor == major && gotMinor >= minor)
 }
 
-// version is the installed Git's major and minor version.
-var version = sync.OnceValue(func() (v [2]int) {
-	out, _ := exec.Command("git", "version").Output()
-	fmt.Sscanf(string(out), "git version %d.%d", &v[0], &v[1])
-	return v
+// Version returns the installed Git's version and its major and minor parts.
+func Version() (version string, major, minor int, err error) {
+	v := gitVersion()
+	return v.version, v.major, v.minor, v.err
+}
+
+type versionInfo struct {
+	version string
+	major   int
+	minor   int
+	err     error
+}
+
+var gitVersion = sync.OnceValue(func() versionInfo {
+	out, err := exec.Command("git", "version").Output()
+	if err != nil {
+		return versionInfo{err: err}
+	}
+	version, major, minor, err := parseVersion(string(out))
+	return versionInfo{version, major, minor, err}
 })
+
+// parseVersion parses "git version 2.39.5 (Apple Git-154)" or
+// "2.32.0.windows.1" and returns the version and its major and minor parts.
+func parseVersion(out string) (version string, major, minor int, err error) {
+	fields := strings.Fields(out)
+	if len(fields) < 3 || fields[0] != "git" || fields[1] != "version" {
+		return "", 0, 0, fmt.Errorf("malformed git version %q", strings.TrimSpace(out))
+	}
+	version = fields[2]
+	parts := strings.SplitN(version, ".", 3)
+	if len(parts) < 2 {
+		return "", 0, 0, fmt.Errorf("malformed git version %q", version)
+	}
+	if major, err = strconv.Atoi(parts[0]); err != nil {
+		return "", 0, 0, fmt.Errorf("malformed git version %q", version)
+	}
+	digits := 0
+	for digits < len(parts[1]) && parts[1][digits] >= '0' && parts[1][digits] <= '9' {
+		digits++
+	}
+	if digits == 0 {
+		return "", 0, 0, fmt.Errorf("malformed git version %q", version)
+	}
+	if minor, err = strconv.Atoi(parts[1][:digits]); err != nil {
+		return "", 0, 0, fmt.Errorf("malformed git version %q", version)
+	}
+	return version, major, minor, nil
+}
 
 // Ancestry answers ancestry queries in a repo, memoized.
 type Ancestry struct {
-	r    Repo
-	memo map[[2]eventlog.OID]bool
+	r       Repo
+	memo    map[[2]eventlog.OID]bool
+	commits map[eventlog.OID]bool
 }
 
-func NewAncestry(r Repo) Ancestry { return Ancestry{r, map[[2]eventlog.OID]bool{}} }
+func NewAncestry(r Repo) Ancestry {
+	return Ancestry{r, map[[2]eventlog.OID]bool{}, map[eventlog.OID]bool{}}
+}
 
 // IsAncestor reports whether commit a is an ancestor of or equal to commit b, peeling tags.
 func (o Ancestry) IsAncestor(a, b eventlog.OID) bool {
@@ -109,6 +161,49 @@ func (o Ancestry) IsAncestor(a, b eventlog.OID) bool {
 		o.memo[k] = r
 	}
 	return r
+}
+
+// Commits reports which ids are raw commits, querying the unseen ones in one
+// cat-file call.
+func (o Ancestry) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
+	res := make(map[eventlog.OID]bool, len(ids))
+	var miss []eventlog.OID
+	for _, id := range ids {
+		if ok, seen := o.commits[id]; seen {
+			res[id] = ok
+		} else {
+			miss = append(miss, id)
+		}
+	}
+	if len(miss) == 0 {
+		return res, nil
+	}
+	var in strings.Builder
+	for _, id := range miss {
+		in.WriteString(id.String() + "\n")
+	}
+	out, err := o.r.Pipe(in.String(), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		id, err := eventlog.ParseOID(f[0], "")
+		if err != nil {
+			continue
+		}
+		o.commits[id] = f[1] == "commit"
+	}
+	for _, id := range miss {
+		if _, seen := o.commits[id]; !seen {
+			o.commits[id] = false
+		}
+		res[id] = o.commits[id]
+	}
+	return res, nil
 }
 
 // Independent returns the values not reachable from another value, peeling

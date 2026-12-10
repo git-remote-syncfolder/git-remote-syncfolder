@@ -9,10 +9,12 @@ import (
 
 // Ancestry reports whether commit a is an ancestor of or equal to commit b,
 // peeling tags; it is false for any other object. Independent returns the
-// values not reachable from another value in one call.
+// values not reachable from another value in one call. Commits reports which
+// values are raw commits, as a server requires for a branch.
 type Ancestry interface {
 	IsAncestor(a, b OID) bool
 	Independent(values []OID) []OID
+	Commits(ids []OID) (map[OID]bool, error)
 }
 
 // Entry is one change in its event, the (event, ref) pair of the event log.
@@ -28,26 +30,38 @@ type RefView struct{ candidates, live []Entry }
 func (rv RefView) Live() []Entry { return rv.live }
 
 // Collision is a ref dropped because it cannot coexist with Kept.
-type Collision struct{ Dropped, Kept RefName }
+type Collision struct {
+	Dropped, Kept RefName
+	Value         Value
+	view          RefView
+}
 
 // Rename is a ref shown as Shown because it clashes with Kept.
 type Rename struct {
 	Name, Kept, Shown RefName
+	Value             Value
 	view              RefView
+}
+
+// Ignored is a ref value a server could not hold, with the reason it is hidden.
+type Ignored struct {
+	Ref    RefName
+	Reason string
 }
 
 // View is the combined view of all logs: each ref, the conflict names of the
 // live entries not shown, the refs renamed on a name clash, the ones dropped
-// when even the renamed name clashes, and HEAD's dropped target.
+// when even the renamed name clashes, and the values a server could not hold.
 type View struct {
-	Refs       map[RefName]RefView
-	Names      map[RefName]Entry
-	Renamed    []Rename
-	Dropped    []Collision
-	HeadTarget RefName
+	Refs    map[RefName]RefView
+	Names   map[RefName]Entry
+	Renamed []Rename
+	Dropped []Collision
+	Ignored []Ignored
 }
 
-// Ref returns the view of a shown ref or of its renamed original.
+// Ref returns the view of a shown ref or of its renamed, dropped or original
+// name.
 func (v View) Ref(name RefName) RefView {
 	if rv, ok := v.Refs[name]; ok {
 		return rv
@@ -55,6 +69,11 @@ func (v View) Ref(name RefName) RefView {
 	for _, r := range v.Renamed {
 		if r.Name == name {
 			return r.view
+		}
+	}
+	for _, c := range v.Dropped {
+		if c.Dropped == name {
+			return c.view
 		}
 	}
 	return RefView{}
@@ -92,24 +111,59 @@ type candidate struct {
 	ref   bool
 }
 
+// impossible reports why c is a value a server could not hold, or "".
+func impossible(c Change, commits map[OID]bool) string {
+	if c.Ref.IsHEAD() {
+		if _, symref := c.Value.Ref(); !symref {
+			return "HEAD holds an object, not a branch"
+		}
+		return ""
+	}
+	if c.Ref.IsBranch() {
+		if oid, ok := c.Value.OID(); ok && !commits[oid] {
+			return "it holds a non-commit, which a server would reject"
+		}
+	}
+	return ""
+}
+
 // Combine computes the view of the events of all logs; every checkout agrees
 // on it: the newest live entry wins, ties broken by checkout ID.
-func Combine(events []Event, a Ancestry) View {
+func Combine(events []Event, a Ancestry) (View, error) {
 	type key struct{ event, ref string }
 	replaced := map[key]bool{}
+	var branchOIDs []OID
+	seenOID := map[OID]bool{}
 	for _, ev := range events {
 		for _, c := range ev.Changes {
 			for _, id := range c.Replaces {
 				replaced[key{id, c.Ref.name}] = true
 			}
+			if c.Ref.IsBranch() {
+				if oid, ok := c.Value.OID(); ok && !seenOID[oid] {
+					seenOID[oid] = true
+					branchOIDs = append(branchOIDs, oid)
+				}
+			}
 		}
+	}
+	commits, err := a.Commits(branchOIDs)
+	if err != nil {
+		return View{}, err
 	}
 
 	groups := map[string][]Entry{}
 	var order []string
+	ignored := map[RefName]string{}
 	for i := range events {
 		for _, c := range events[i].Changes {
 			if c.Value.IsDelete() || replaced[key{events[i].ID, c.Ref.name}] {
+				continue
+			}
+			if reason := impossible(c, commits); reason != "" {
+				if _, ok := ignored[c.Ref]; !ok {
+					ignored[c.Ref] = reason
+				}
 				continue
 			}
 			if _, ok := groups[c.Ref.name]; !ok {
@@ -140,7 +194,15 @@ func Combine(events []Event, a Ancestry) View {
 			}
 		}
 	}
-	return settle(candidates)
+	v := settle(candidates)
+	for ref, reason := range ignored {
+		if len(v.Ref(ref).Live()) > 0 {
+			continue
+		}
+		v.Ignored = append(v.Ignored, Ignored{ref, reason})
+	}
+	slices.SortFunc(v.Ignored, func(x, y Ignored) int { return strings.Compare(x.Ref.name, y.Ref.name) })
+	return v, nil
 }
 
 // settle keeps each name unless it clashes, renames it once, and drops it if
@@ -170,11 +232,11 @@ func settle(candidates []candidate) View {
 				if _, ok := kept.clash(shownParts); !ok {
 					kept.add(shown, shownParts)
 					v.Names[shown] = n.entry
-					v.Renamed = append(v.Renamed, Rename{n.name, clash, shown, *n.rv})
+					v.Renamed = append(v.Renamed, Rename{n.name, clash, shown, n.entry.Value, *n.rv})
 					continue
 				}
 			}
-			v.Dropped = append(v.Dropped, Collision{n.name, clash})
+			v.Dropped = append(v.Dropped, Collision{n.name, clash, n.entry.Value, *n.rv})
 			continue
 		}
 		kept.add(n.name, parts)
@@ -188,7 +250,7 @@ func settle(candidates []candidate) View {
 		if target, ok := head.live[0].Value.Ref(); ok {
 			if _, shown := v.Refs[target]; !shown {
 				delete(v.Refs, Head)
-				v.HeadTarget = target
+				v.Ignored = append(v.Ignored, Ignored{Head, "HEAD points to " + target.String() + ", which is not shown"})
 			}
 		}
 	}
@@ -300,6 +362,23 @@ func (v View) Values() map[RefName]Value {
 	}
 	for name, e := range v.Names {
 		m[name] = e.Value
+	}
+	return m
+}
+
+// PushTargets maps every name a push can target to the value Git must check:
+// shown refs and conflict names, renamed originals, and dropped names.
+func (v View) PushTargets() map[RefName]Value {
+	m := v.Values()
+	for _, r := range v.Renamed {
+		if _, ok := m[r.Name]; !ok {
+			m[r.Name] = r.Value
+		}
+	}
+	for _, c := range v.Dropped {
+		if _, ok := m[c.Dropped]; !ok {
+			m[c.Dropped] = c.Value
+		}
 	}
 	return m
 }

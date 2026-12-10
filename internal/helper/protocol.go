@@ -216,7 +216,7 @@ func (h *helper) serve(in *bufio.Reader, out *bufio.Writer) error {
 			}
 			fmt.Fprintln(out, "fallback")
 		case "list":
-			err = h.list(out)
+			err = h.list(arg, out)
 		case "push":
 			err = h.push(arg, in, out)
 		default:
@@ -240,6 +240,9 @@ func (h *helper) option(arg string) string {
 	case "atomic":
 		return "ok"
 	case "object-format":
+		return "ok"
+	case "force-if-includes":
+		// Git checks the local reflog itself; the helper only accepts the option.
 		return "ok"
 	case "verbosity":
 		if n, err := strconv.Atoi(value); err == nil {
@@ -271,26 +274,43 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 	return cmd.Run()
 }
 
-// list answers "list for-push" from a refreshed cache, which stays locked until the push ends.
-func (h *helper) list(out io.Writer) error {
+// list answers "list" or "list for-push" from a refreshed cache, which stays
+// locked until the push ends. HEAD is not advertised for push: only the helper
+// sets it, on the first push.
+func (h *helper) list(arg string, out io.Writer) error {
 	if err := h.refresh(); err != nil {
 		return err
 	}
 	if format := h.format(); format != "" {
 		fmt.Fprintf(out, ":object-format %s\n", format)
 	}
+	forPush := arg == "for-push"
 	values := h.st.view.Values()
-	current, err := refs(h.c.Repo)
-	if err != nil {
-		return err
+	if forPush {
+		values = h.st.view.PushTargets()
 	}
-	refs := slices.Collect(maps.Keys(values))
-	slices.SortFunc(refs, func(x, y eventlog.RefName) int { return strings.Compare(x.String(), y.String()) })
-	for _, ref := range refs {
-		v, ok := values[ref]
-		if !ok || current[ref] != v || eventlog.IsReservedRef(ref.String()) {
+	names := slices.Collect(maps.Keys(values))
+	slices.SortFunc(names, func(x, y eventlog.RefName) int { return strings.Compare(x.String(), y.String()) })
+	var shown []eventlog.RefName
+	var oids []string
+	for _, ref := range names {
+		v := values[ref]
+		if eventlog.IsReservedRef(ref.String()) || forPush && ref.IsHEAD() {
 			continue
 		}
+		shown = append(shown, ref)
+		if v.IsObject() {
+			oids = append(oids, v.String())
+		}
+	}
+	// Git checks the push client-side against these values, so it must have them.
+	if forPush {
+		if err := h.importObjects(oids); err != nil {
+			return fmt.Errorf("importing objects for push: %w", err)
+		}
+	}
+	for _, ref := range shown {
+		v := values[ref]
 		if v.IsObject() {
 			fmt.Fprintln(out, v.String(), ref.String())
 		} else {

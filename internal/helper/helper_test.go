@@ -91,11 +91,22 @@ func (c checkout) session() *helper {
 	return h
 }
 
-// list returns what "list for-push" shows in a session.
+// list returns what "list" shows in a session.
 func list(t *testing.T, h *helper) map[string]string {
 	t.Helper()
+	return listArg(t, h, "")
+}
+
+// listForPush returns what "list for-push" shows in a session.
+func listForPush(t *testing.T, h *helper) map[string]string {
+	t.Helper()
+	return listArg(t, h, "for-push")
+}
+
+func listArg(t *testing.T, h *helper, arg string) map[string]string {
+	t.Helper()
 	var b strings.Builder
-	if err := h.list(&b); err != nil {
+	if err := h.list(arg, &b); err != nil {
 		t.Fatal(err)
 	}
 	m := map[string]string{}
@@ -120,7 +131,7 @@ func (c checkout) list() map[string]string {
 func (c checkout) push(specs ...pushSpec) error {
 	h := c.session()
 	defer h.close()
-	list(c.t, h)
+	listForPush(c.t, h)
 	return h.apply(specs)
 }
 
@@ -152,10 +163,10 @@ func TestPushThenListFromAnotherCheckout(t *testing.T) {
 			f := folder.Folder(filepath.Join(root, "folder"))
 			a := newCheckout(t, filepath.Join(root, "a"), string(f), "--object-format="+format)
 			x := a.commit("x")
+			a.mustPush(branch("main"))
 			gitIn(t, a.dir, "branch", "feature")
 			a.mustPush(branch("feature"))
-			expectRefs(t, a.list(), map[string]string{"refs/heads/feature": x})
-			a.mustPush(branch("main"))
+			expectRefs(t, a.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x, "refs/heads/feature": x})
 
 			id := a.id()
 			if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(id) || gitIn(t, a.dir, "config", "remote.origin.prune") != "true" {
@@ -172,12 +183,16 @@ func TestPushThenListFromAnotherCheckout(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(a.dir, ".git", "syncfolder", id, "HEAD")); err != nil {
 				t.Fatal(err)
 			}
-			log := gitIn(t, root, "--git-dir="+f.Path(id+".git"), "log", "--format=%B", "-1", "refs/syncfolder/log")
+			log := gitIn(t, root, "--git-dir="+f.Path(id+".git"), "log", "--format=%B", "refs/syncfolder/log")
 			if !strings.Contains(log, "HEAD updated to refs/heads/main\nrefs/heads/main updated to "+x) {
 				t.Fatalf("event message %q", log)
 			}
 
-			b := newCheckout(t, filepath.Join(root, "b"), string(f), "--object-format="+format, "--ref-format=reftable")
+			args := []string{"--object-format=" + format}
+			if git.AtLeast(2, 45) { // reftable needs Git 2.45
+				args = append(args, "--ref-format=reftable")
+			}
+			b := newCheckout(t, filepath.Join(root, "b"), string(f), args...)
 			expectRefs(t, b.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x, "refs/heads/feature": x})
 		})
 	}
@@ -190,7 +205,7 @@ func TestConcurrentPushesConflict(t *testing.T) {
 	x, y := a.commit("x"), b.commit("y")
 
 	hb := b.session()
-	list(t, hb)
+	listForPush(t, hb)
 	a.mustPush(branch("main"))
 	t.Setenv("GIT_DIR", filepath.Join(b.dir, ".git"))
 	if err := hb.apply([]pushSpec{branch("main")}); err != nil {
@@ -251,7 +266,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 	a.commit("x")
 	h := a.session()
 	defer h.close()
-	list(t, h)
+	listForPush(t, h)
 	h.dryRun = true
 	if err := h.apply([]pushSpec{branch("main")}); err != nil {
 		t.Fatal(err)
@@ -450,6 +465,23 @@ type noAncestry struct{}
 
 func (noAncestry) IsAncestor(a, b eventlog.OID) bool { return false }
 
+func (noAncestry) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
+	res := make(map[eventlog.OID]bool, len(ids))
+	for _, id := range ids {
+		res[id] = true
+	}
+	return res, nil
+}
+
+func combine(t *testing.T, events []eventlog.Event, a eventlog.Ancestry) eventlog.View {
+	t.Helper()
+	v, err := eventlog.Combine(events, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func (noAncestry) Independent(values []eventlog.OID) []eventlog.OID {
 	var res []eventlog.OID
 	for _, v := range values {
@@ -579,10 +611,10 @@ func TestCacheWriteSkipsUnwritableRef(t *testing.T) {
 	defer func() { stderr = old }()
 	for range 2 {
 		h := b.session()
-		got := list(t, h)
+		got := listForPush(t, h)
 		h.close()
-		if _, ok := got["refs/heads/blocked"]; ok {
-			t.Fatalf("unwritable ref advertised: %v", got)
+		if got["refs/heads/blocked"] != x {
+			t.Fatalf("unwritable ref not advertised for push: %v", got)
 		}
 		if got["refs/heads/ok"] != x {
 			t.Fatalf("ok ref = %q, want %s", got["refs/heads/ok"], x)
@@ -771,7 +803,7 @@ func TestCombineManyEventsIsFast(t *testing.T) {
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, parent)}}})
 	}
 	start := time.Now()
-	v := eventlog.Combine(events, git.NewAncestry(g))
+	v := combine(t, events, git.NewAncestry(g))
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("combining 200 events took %v", d)
 	}
@@ -815,7 +847,7 @@ func TestCombineHeadSymrefsHaveNoAncestry(t *testing.T) {
 	if _, err := g.Run("update-ref", "refs/heads/b", c2); err != nil {
 		t.Fatal(err)
 	}
-	v := eventlog.Combine(events, git.NewAncestry(g))
+	v := combine(t, events, git.NewAncestry(g))
 	if n := len(v.Refs[eventlog.Head].Live()); n != 2 {
 		t.Fatalf("%d live HEAD entries, want both symbolic targets", n)
 	}
@@ -934,7 +966,7 @@ func TestDivergedBlockSanitizesName(t *testing.T) {
 		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := eventlog.Combine(events, noAncestry{})
+	v := combine(t, events, noAncestry{})
 	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	out := buf.String()
@@ -960,7 +992,7 @@ func TestDivergedBlock(t *testing.T) {
 		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := eventlog.Combine(events, noAncestry{})
+	v := combine(t, events, noAncestry{})
 	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
@@ -1006,7 +1038,7 @@ func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
 		{ID: "eC", Checkout: "C", Name: "chost:/c", Date: 2,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := eventlog.Combine(events, noAncestry{})
+	v := combine(t, events, noAncestry{})
 	(&cache{self: "C"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	out := buf.String()
@@ -1036,7 +1068,7 @@ func TestDivergedAlignsNonASCII(t *testing.T) {
 		{ID: "e2", Checkout: "other", Name: "host:/b", Date: 1000000000,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := eventlog.Combine(events, noAncestry{})
+	v := combine(t, events, noAncestry{})
 	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
@@ -1068,10 +1100,89 @@ func TestDivergedQuiet(t *testing.T) {
 		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := eventlog.Combine(events, noAncestry{})
+	v := combine(t, events, noAncestry{})
 	(&cache{self: "myid", quiet: true}).diverged(v, testRef(t, "refs/heads/main"))
 	if buf.String() != "" {
 		t.Fatalf("quiet block printed: %q", buf.String())
+	}
+}
+
+func TestOneLevelRefRejected(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	a.commit("x")
+	a.mustPush(branch("main"))
+	for _, dst := range []string{"refs/stash", "refs/x", "refs/heads"} {
+		if err := a.push(pushSpec{"refs/heads/main", dst}); err == nil || !strings.Contains(err.Error(), "funny refname") {
+			t.Fatalf("push to %s: %v", dst, err)
+		}
+	}
+}
+
+func TestSetHeadSkipsConflictNames(t *testing.T) {
+	root := isolate(t)
+	repo := filepath.Join(root, "repo")
+	gitIn(t, root, "init", "-q", "--bare", repo)
+	g := git.Bare(repo).With("GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
+		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=T",
+		"GIT_COMMITTER_EMAIL=t@e", "GIT_COMMITTER_DATE=1760000000 +0000")
+	tree, err := g.Run("mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := func(msg string) string {
+		id, err := g.Pipe(msg+"\n", "commit-tree", tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	c1, c2, c3 := commit("1"), commit("2"), commit("3")
+	if _, err := g.Run("update-ref", "refs/heads/a-B", c2); err != nil {
+		t.Fatal(err)
+	}
+	v := combine(t, []eventlog.Event{
+		{ID: "e1", Checkout: "B", Date: 1, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/a"), Value: testValue(t, c2)}}},
+		{ID: "e2", Checkout: "A", Date: 2, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/a"), Value: testValue(t, c1)}}},
+		{ID: "e3", Checkout: "A", Date: 2, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/z"), Value: testValue(t, c3)}}},
+	}, noAncestry{})
+	if _, ok := v.Names[testRef(t, "refs/heads/a-B")]; !ok {
+		t.Fatalf("view has no conflict name a-B: %v", v.Names)
+	}
+	if head, ok, err := setHead(g, v); err != nil {
+		t.Fatal(err)
+	} else if ok {
+		t.Fatalf("HEAD set to %s, want none", head)
+	}
+}
+
+func TestPickHead(t *testing.T) {
+	feature := testRef(t, "refs/heads/feature")
+	zeta := testRef(t, "refs/heads/zeta")
+	alpha := testRef(t, "refs/heads/alpha")
+	main := testRef(t, "refs/heads/main")
+	for _, tc := range []struct {
+		name     string
+		branches []eventlog.RefName
+		prefer   eventlog.RefName
+		want     eventlog.RefName
+	}{
+		{"first sorted", []eventlog.RefName{zeta, alpha}, eventlog.RefName{}, alpha},
+		{"only", []eventlog.RefName{zeta, feature}, eventlog.RefName{}, feature},
+		{"main", []eventlog.RefName{zeta, main, alpha}, eventlog.RefName{}, main},
+		{"prefer", []eventlog.RefName{zeta, main, alpha}, zeta, zeta},
+		{"missing prefer", []eventlog.RefName{zeta, alpha}, main, alpha},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := pickHead(tc.branches, tc.prefer)
+			if !ok || got != tc.want {
+				t.Fatalf("pickHead = %q, %v; want %q", got, ok, tc.want)
+			}
+		})
+	}
+	if _, ok := pickHead(nil, eventlog.RefName{}); ok {
+		t.Fatal("pickHead with no branches succeeded")
 	}
 }
 
@@ -1085,5 +1196,73 @@ func TestOptionVerbosity(t *testing.T) {
 	}
 	if got := h.option("verbosity x"); got != "unsupported" {
 		t.Fatalf("option verbosity x = %q", got)
+	}
+}
+
+func TestOptionForceIfIncludes(t *testing.T) {
+	h := &helper{}
+	if got := h.option("force-if-includes true"); got != "ok" {
+		t.Fatalf("option force-if-includes = %q, want ok", got)
+	}
+}
+
+// TestListForPushOmitsHEAD: push advertising is stable and excludes HEAD.
+func TestListForPushOmitsHEAD(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	a.commit("x")
+	a.mustPush(branch("main"))
+
+	h := a.session()
+	defer h.close()
+	one, two := listForPush(t, h), listForPush(t, h)
+	if !maps.Equal(one, two) {
+		t.Fatalf("list for-push differs:\n%v\n%v", one, two)
+	}
+	if _, ok := one["HEAD"]; ok {
+		t.Fatalf("list for-push advertises HEAD: %v", one)
+	}
+	if got := list(t, h)["HEAD"]; got != "@refs/heads/main" {
+		t.Fatalf("list HEAD = %q, want @refs/heads/main", got)
+	}
+}
+
+// TestListForPushImportsObjects: advertised objects are copied into the
+// working repo so Git's own push checks can use them.
+func TestListForPushImportsObjects(t *testing.T) {
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+
+	b := newCheckout(t, filepath.Join(root, "b"), f)
+	h := b.session()
+	defer h.close()
+	listForPush(t, h)
+	gitIn(t, b.dir, "cat-file", "-e", x+"^{commit}")
+}
+
+// TestImportAlternatesMergesInherited: an inherited alternate stays visible.
+func TestImportAlternatesMergesInherited(t *testing.T) {
+	root := isolate(t)
+	inherited := filepath.Join(root, "inherited")
+	if err := os.MkdirAll(inherited, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", inherited)
+	cacheDir := filepath.Join(root, "cache")
+	if err := os.MkdirAll(filepath.Join(cacheDir, "objects"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	h := &helper{f: folder.Folder(filepath.Join(root, "folder")), c: &cache{dir: cacheDir}}
+	want := []string{inherited, filepath.Join(cacheDir, "objects")}
+	got, err := h.importAlternates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("alternates = %v, want %v", got, want)
 	}
 }

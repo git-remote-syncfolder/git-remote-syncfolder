@@ -1,0 +1,942 @@
+package e2e_test
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// logTip returns the tip of a checkout's push log in its folder replica, or ""
+// if it has not pushed yet.
+func (w *world) logTip(m *machine) string {
+	id, err := w.run(m.work, "git", "config", "--get", "remote.origin.syncfolderid")
+	if err != nil {
+		return ""
+	}
+	repo := filepath.Join(m.folder, strings.TrimSpace(id)+".git")
+	if _, err := os.Stat(repo); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", "refs/syncfolder/log"))
+}
+
+// logMessage returns a checkout's newest push record.
+func (w *world) logMessage(m *machine) string {
+	repo := filepath.Join(m.folder, w.cfg(m, "remote.origin.syncfolderid")+".git")
+	return w.git("", "--git-dir="+repo, "log", "-1", "--format=%B", "refs/syncfolder/log")
+}
+
+// replaceLog replaces a checkout's push log with one event, for seeding old
+// states.
+func (w *world) replaceLog(m *machine, msg string) {
+	repo := filepath.Join(m.folder, w.cfg(m, "remote.origin.syncfolderid")+".git")
+	tree := strings.TrimSpace(w.git("", "--git-dir="+repo, "mktree"))
+	commit := strings.TrimSpace(w.git("", "--git-dir="+repo, "commit-tree", tree, "-m", msg))
+	w.git("", "--git-dir="+repo, "update-ref", "refs/syncfolder/log", commit)
+}
+
+// folderHEAD returns the HEAD of a checkout's repo in a folder replica.
+func (w *world) folderHEAD(m *machine) string {
+	repo := filepath.Join(m.folder, w.cfg(m, "remote.origin.syncfolderid")+".git")
+	b, err := os.ReadFile(filepath.Join(repo, "HEAD"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// setupBehind returns b, which has a clone and a diverged commit z, while the
+// remote shows a's later commit y. b has not fetched.
+func setupBehind(t *testing.T) (w *world, a, b *machine, y, z string) {
+	t.Helper()
+	w = newWorld(t)
+	a, b = w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	y = w.pushCommit(a, "y")
+	w.sync(a.folder, b.folder)
+	z = w.commit(b, "z")
+	return w, a, b, y, z
+}
+
+// TestNonFastForwardPushRejected: a plain push whose tip is behind the shown
+// one is rejected by Git, records nothing and leaves refs and FETCH_HEAD alone.
+func TestNonFastForwardPushRejected(t *testing.T) {
+	w, _, b, y, _ := setupBehind(t)
+	before := w.logTip(b)
+	refsBefore := w.git(b.work, "for-each-ref", "--format=%(refname) %(objectname)")
+	fetchHead := filepath.Join(b.work, ".git", "FETCH_HEAD")
+	fhBefore, fhErr := os.ReadFile(fetchHead)
+
+	out, err := w.run(b.work, "git", "push", "origin", "main")
+	if err == nil {
+		t.Fatalf("non-fast-forward push succeeded: %s", out)
+	}
+	if !strings.Contains(out, "non-fast-forward") || !strings.Contains(out, "git pull") {
+		t.Fatalf("push did not report a non-fast-forward with the hint:\n%s", out)
+	}
+	if after := w.logTip(b); after != before {
+		t.Fatalf("rejected push recorded an event: %s -> %s", before, after)
+	}
+	if refs := w.git(b.work, "for-each-ref", "--format=%(refname) %(objectname)"); refs != refsBefore {
+		t.Fatalf("rejected push changed refs:\n%s\nwant:\n%s", refs, refsBefore)
+	}
+	if fhAfter, err := os.ReadFile(fetchHead); (fhErr == nil) != (err == nil) || !bytes.Equal(fhBefore, fhAfter) {
+		t.Fatalf("rejected push changed FETCH_HEAD: %v %q -> %v %q", fhErr, fhBefore, err, fhAfter)
+	}
+	if out, err := w.run(b.work, "git", "cat-file", "-e", y+"^{commit}"); err != nil {
+		t.Fatalf("advertised object not imported: %s", out)
+	}
+	if refs := w.lsRemote("", "syncfolder::"+b.folder); refs["refs/heads/main"] != y {
+		t.Fatalf("main = %s, want the shown %s", refs["refs/heads/main"], y)
+	}
+	assertNoConflict(t, w.lsRemote("", "syncfolder::"+b.folder))
+
+	// After pulling, the same branch is a fast-forward.
+	w.git(b.work, "pull", "--no-rebase", "origin", "main")
+	merged := w.revParse(b.work, "HEAD")
+	w.git(b.work, "push", "origin", "main")
+	if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != merged {
+		t.Fatalf("main = %s, want merged %s", got, merged)
+	}
+}
+
+// TestForcePushRecordsOnlyRewrites: a forced rewind is recorded as force, a
+// forced fast-forward is not. It passes on f705bef; it guards the new rewrite rule.
+func TestForcePushRecordsOnlyRewrites(t *testing.T) {
+	t.Run("rewind", func(t *testing.T) {
+		w, _, b, _, z := setupBehind(t)
+		w.git(b.work, "push", "--force", "origin", "main")
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != z {
+			t.Fatalf("main = %s, want %s", got, z)
+		}
+		if !strings.Contains(w.logMessage(b), "refs/heads/main updated to "+z+", force") {
+			t.Fatalf("push not recorded as force:\n%s", w.logMessage(b))
+		}
+	})
+	t.Run("fast-forward", func(t *testing.T) {
+		w, _, b, _, _ := setupBehind(t)
+		w.git(b.work, "fetch", "origin")
+		w.git(b.work, "reset", "--hard", "origin/main")
+		z := w.commit(b, "z2")
+		w.git(b.work, "push", "--force", "origin", "main")
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != z {
+			t.Fatalf("main = %s, want %s", got, z)
+		}
+		if log := w.logMessage(b); !strings.Contains(log, "updated to "+z) || strings.Contains(log, ", force") {
+			t.Fatalf("forced fast-forward recorded as a rewrite:\n%s", log)
+		}
+	})
+}
+
+// TestForceWithLease: leases are checked like on a Git server; only the helper
+// option force-if-includes needs support. The lease subtests pass on f705bef
+// because Git decides leases client-side.
+func TestForceWithLease(t *testing.T) {
+	t.Run("implicit matching", func(t *testing.T) {
+		w, _, b, _, z := setupBehind(t)
+		w.git(b.work, "fetch", "origin")
+		w.git(b.work, "push", "--force-with-lease", "origin", "main")
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != z {
+			t.Fatalf("main = %s, want %s", got, z)
+		}
+		if !strings.Contains(w.logMessage(b), ", force") {
+			t.Fatalf("push not recorded as force:\n%s", w.logMessage(b))
+		}
+	})
+	t.Run("implicit stale", func(t *testing.T) {
+		w, _, b, y, _ := setupBehind(t)
+		before := w.logTip(b)
+		// Git decides the stale lease client-side; this checks it does not reach us.
+		out, err := w.run(b.work, "git", "push", "--force-with-lease", "origin", "main")
+		if err == nil {
+			t.Fatalf("stale lease push succeeded: %s", out)
+		}
+		if !strings.Contains(out, "stale info") {
+			t.Fatalf("push did not report stale info:\n%s", out)
+		}
+		if w.logTip(b) != before {
+			t.Fatal("stale lease recorded an event")
+		}
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != y {
+			t.Fatalf("main = %s, want %s", got, y)
+		}
+	})
+	t.Run("explicit matching", func(t *testing.T) {
+		w, _, b, y, z := setupBehind(t)
+		w.git(b.work, "fetch", "origin")
+		w.git(b.work, "push", "--force-with-lease=main:"+y, "origin", "main")
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != z {
+			t.Fatalf("main = %s, want %s", got, z)
+		}
+	})
+	t.Run("explicit stale", func(t *testing.T) {
+		w, _, b, y, _ := setupBehind(t)
+		w.git(b.work, "fetch", "origin")
+		x := w.revParse(b.work, "HEAD~1")
+		before := w.logTip(b)
+		// Git decides the stale lease client-side; this checks it does not reach us.
+		out, err := w.run(b.work, "git", "push", "--force-with-lease=main:"+x, "origin", "main")
+		if err == nil {
+			t.Fatalf("stale lease push succeeded: %s", out)
+		}
+		if !strings.Contains(out, "stale info") {
+			t.Fatalf("push did not report stale info:\n%s", out)
+		}
+		if w.logTip(b) != before {
+			t.Fatal("stale lease recorded an event")
+		}
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != y {
+			t.Fatalf("main = %s, want %s", got, y)
+		}
+	})
+	t.Run("expect absent", func(t *testing.T) {
+		w, _, b, _, z := setupBehind(t)
+		w.git(b.work, "branch", "topic", z)
+		w.git(b.work, "push", "--force-with-lease=refs/heads/topic:", "origin", "refs/heads/topic")
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/topic"]; got != z {
+			t.Fatalf("topic = %s, want %s", got, z)
+		}
+		if strings.Contains(w.logMessage(b), ", force") {
+			t.Fatalf("new branch recorded as force:\n%s", w.logMessage(b))
+		}
+	})
+	t.Run("IntelliJ", func(t *testing.T) {
+		w, _, b, y, z := setupBehind(t)
+		w.git(b.work, "fetch", "origin")
+		w.git(b.work, "push", "--progress", "--porcelain", "origin", "main", "--force-with-lease=main:"+y)
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != z {
+			t.Fatalf("main = %s, want %s", got, z)
+		}
+		if !strings.Contains(w.logMessage(b), ", force") {
+			t.Fatalf("push not recorded as force:\n%s", w.logMessage(b))
+		}
+	})
+	t.Run("force-if-includes", func(t *testing.T) {
+		w, _, b, _, z := setupBehind(t)
+		w.git(b.work, "fetch", "origin")
+		w.git(b.work, "merge", "-q", "-m", "merge", "origin/main")
+		w.git(b.work, "reset", "--hard", z)
+		w.git(b.work, "push", "--force-with-lease", "--force-if-includes", "origin", "main")
+		if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != z {
+			t.Fatalf("main = %s, want %s", got, z)
+		}
+		if !strings.Contains(w.logMessage(b), ", force") {
+			t.Fatalf("push not recorded as force:\n%s", w.logMessage(b))
+		}
+	})
+}
+
+// TestAtomicNonFastForward: --atomic rejects the whole push client-side when
+// one ref does not fast-forward.
+func TestAtomicNonFastForward(t *testing.T) {
+	w, _, b, y, z := setupBehind(t)
+	w.git(b.work, "branch", "feature", z)
+	before := w.logTip(b)
+	out, err := w.run(b.work, "git", "push", "--atomic", "origin", "main", "feature")
+	if err == nil {
+		t.Fatalf("atomic non-fast-forward push succeeded: %s", out)
+	}
+	for _, want := range []string{"non-fast-forward", "atomic push failed"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("push output missing %q:\n%s", want, out)
+		}
+	}
+	if w.logTip(b) != before {
+		t.Fatal("rejected atomic push recorded an event")
+	}
+	refs := w.lsRemote("", "syncfolder::"+b.folder)
+	if refs["refs/heads/main"] != y {
+		t.Fatalf("main = %s, want %s", refs["refs/heads/main"], y)
+	}
+	if _, ok := refs["refs/heads/feature"]; ok {
+		t.Fatalf("rejected atomic push created feature: %v", refs)
+	}
+}
+
+// TestDryRunRejectedPush: a dry run of a rejected push writes nothing.
+func TestDryRunRejectedPush(t *testing.T) {
+	w, _, b, y, _ := setupBehind(t)
+	before := w.logTip(b)
+	out, err := w.run(b.work, "git", "push", "--dry-run", "origin", "main")
+	if err == nil {
+		t.Fatalf("dry-run non-fast-forward push succeeded: %s", out)
+	}
+	if !strings.Contains(out, "non-fast-forward") {
+		t.Fatalf("push did not report a non-fast-forward:\n%s", out)
+	}
+	if w.logTip(b) != before {
+		t.Fatal("dry run recorded an event")
+	}
+	if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != y {
+		t.Fatalf("main = %s, want %s", got, y)
+	}
+}
+
+// TestTagUpdateNeedsForce: an existing tag accepts only a forced update.
+// Git decides the tag clobber client-side; this checks it does not reach us.
+func TestTagUpdateNeedsForce(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.git(a.work, "tag", "v1", x)
+	w.git(a.work, "push", "origin", "v1")
+	y := w.commit(a, "y")
+	w.git(a.work, "tag", "-f", "v1", y)
+	before := w.logTip(a)
+
+	out, err := w.run(a.work, "git", "push", "origin", "v1")
+	if err == nil {
+		t.Fatalf("tag update succeeded: %s", out)
+	}
+	if !strings.Contains(out, "already exists") {
+		t.Fatalf("tag update did not report already exists:\n%s", out)
+	}
+	if w.logTip(a) != before {
+		t.Fatal("rejected tag update recorded an event")
+	}
+	w.git(a.work, "push", "--force", "origin", "v1")
+	if got := w.lsRemote("", "syncfolder::"+a.folder)["refs/tags/v1"]; got != y {
+		t.Fatalf("v1 = %s, want %s", got, y)
+	}
+}
+
+// TestNonCommitBranchRejected: a tree, blob or annotated tag pushed to a branch
+// is rejected, also in a batch with a good ref; nothing is written.
+func TestNonCommitBranchRejected(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.commit(a, "good") // main is ahead, so the batch also has a good ref.
+	tree := w.revParse(a.work, "HEAD^{tree}")
+	w.write(filepath.Join(a.work, "blob.txt"), "blob\n")
+	blob := strings.TrimSpace(w.git(a.work, "hash-object", "-w", "blob.txt"))
+	w.git(a.work, "tag", "-a", "-m", "tag object", "obj-tag", x)
+	tag := w.revParse(a.work, "obj-tag")
+	before := w.logTip(a)
+
+	for _, obj := range []struct{ name, oid string }{{"tree", tree}, {"blob", blob}, {"tag", tag}} {
+		for _, atomic := range []bool{false, true} {
+			for _, withGood := range []bool{false, true} {
+				args := []string{"push"}
+				if atomic {
+					args = append(args, "--atomic")
+				}
+				args = append(args, "origin", obj.oid+":refs/heads/bad")
+				if withGood {
+					args = append(args, "main")
+				}
+				out, err := w.run(a.work, "git", args...)
+				if err == nil {
+					t.Fatalf("%s push (atomic %v, good %v) succeeded: %s", obj.name, atomic, withGood, out)
+				}
+				want := []string{"invalid new value provided"}
+				if withGood {
+					want = append(want, "another ref in this push was rejected")
+				}
+				for _, s := range want {
+					if !strings.Contains(out, s) {
+						t.Fatalf("%s push (atomic %v, good %v) missing %q:\n%s", obj.name, atomic, withGood, s, out)
+					}
+				}
+				refs := w.lsRemote("", "syncfolder::"+a.folder)
+				if refs["refs/heads/main"] != x {
+					t.Fatalf("main = %s, want %s", refs["refs/heads/main"], x)
+				}
+				if _, ok := refs["refs/heads/bad"]; ok {
+					t.Fatalf("%s push created refs/heads/bad: %v", obj.name, refs)
+				}
+				if got := w.logTip(a); got != before {
+					t.Fatalf("%s push recorded an event: %s -> %s", obj.name, before, got)
+				}
+			}
+		}
+	}
+
+	// Non-branch refs may hold any object.
+	w.git(a.work, "push", "origin", tree+":refs/other/tree")
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	if refs["refs/other/tree"] != tree {
+		t.Fatalf("refs/other/tree = %q, want %s", refs["refs/other/tree"], tree)
+	}
+	if _, stderr, err := w.gitSplit(a.work, "fetch", "origin"); err != nil {
+		t.Fatal(err)
+	} else if strings.Contains(stderr, "cannot store ref") {
+		t.Fatalf("fetch warned about a rejected ref:\n%s", stderr)
+	}
+}
+
+// TestOneLevelRefRejected: receive-pack accepts only deletes of one-level refs
+// such as refs/stash.
+func TestOneLevelRefRejected(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+
+	for _, dst := range []string{"refs/stash", "refs/x"} {
+		out, err := w.run(a.work, "git", "push", "origin", x+":"+dst)
+		if err == nil {
+			t.Fatalf("push to %s succeeded: %s", dst, out)
+		}
+		if !strings.Contains(out, "funny refname") {
+			t.Fatalf("push to %s did not report funny refname:\n%s", dst, out)
+		}
+	}
+
+	// A legacy one-level ref can still be deleted.
+	w.replaceLog(a, "refs/stash updated to "+x+"\nrefs/heads/main updated to "+x)
+	w.git(a.work, "fetch", "origin")
+	if got := w.lsRemote("", "syncfolder::"+a.folder)["refs/stash"]; got != x {
+		t.Fatalf("refs/stash = %q, want %s", got, x)
+	}
+	w.git(a.work, "push", "origin", ":refs/stash")
+	if _, ok := w.lsRemote("", "syncfolder::"+a.folder)["refs/stash"]; ok {
+		t.Fatal("legacy refs/stash was not deleted")
+	}
+}
+
+// TestHeadPush: HEAD is not advertised for push, explicit pushes to it fail,
+// and a legacy refs/heads/HEAD can still be deleted.
+func TestHeadPush(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	if out := w.git(a.work, "ls-remote", "--symref", "origin"); !strings.Contains(out, "ref: refs/heads/main\tHEAD") {
+		t.Fatalf("HEAD not advertised as a symref:\n%s", out)
+	}
+
+	// Git decides that HEAD is not advertised, so --mirror sends no :HEAD.
+	if out := w.git(a.work, "push", "--mirror", "origin"); strings.Contains(out, "HEAD") {
+		t.Fatalf("mirror push touched HEAD:\n%s", out)
+	}
+	if log := w.logMessage(a); strings.Contains(log, "HEAD deleted") {
+		t.Fatalf("mirror push recorded HEAD as deleted:\n%s", log)
+	}
+
+	for _, spec := range []string{"main:HEAD", "HEAD:HEAD"} {
+		if out, err := w.run(a.work, "git", "push", "origin", spec); err == nil {
+			t.Fatalf("push %s succeeded: %s", spec, out)
+		}
+	}
+	// Git rejects :HEAD client-side since HEAD is not advertised.
+	if out, err := w.run(a.work, "git", "push", "origin", ":HEAD"); err == nil {
+		t.Fatalf("push :HEAD succeeded: %s", out)
+	}
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	if refs["refs/heads/main"] != x {
+		t.Fatalf("main = %s, want %s", refs["refs/heads/main"], x)
+	}
+	if _, ok := refs["refs/heads/HEAD"]; ok {
+		t.Fatalf("explicit HEAD push created a branch: %v", refs)
+	}
+	if out := w.git(a.work, "ls-remote", "--symref", "origin"); !strings.Contains(out, "ref: refs/heads/main\tHEAD") {
+		t.Fatalf("HEAD symref lost:\n%s", out)
+	}
+
+	// A legacy refs/heads/HEAD can still be deleted.
+	w.replaceLog(a, "HEAD updated to refs/heads/main\nrefs/heads/HEAD updated to "+x+"\nrefs/heads/main updated to "+x)
+	w.git(a.work, "fetch", "origin")
+	if got := w.lsRemote("", "syncfolder::"+a.folder)["refs/heads/HEAD"]; got != x {
+		t.Fatalf("legacy refs/heads/HEAD = %q, want %s", got, x)
+	}
+	w.git(a.work, "push", "origin", ":refs/heads/HEAD")
+	refs = w.lsRemote("", "syncfolder::"+a.folder)
+	if _, ok := refs["refs/heads/HEAD"]; ok {
+		t.Fatalf("legacy refs/heads/HEAD was not deleted: %v", refs)
+	}
+	if refs["refs/heads/main"] != x {
+		t.Fatalf("main = %s, want %s", refs["refs/heads/main"], x)
+	}
+
+	b := w.machine("b")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	if got := w.revParse(b.work, "HEAD"); got != x {
+		t.Fatalf("clone HEAD = %s, want %s", got, x)
+	}
+}
+
+// TestFirstPushHeadRule: HEAD is set deterministically on the first push.
+func TestFirstPushHeadRule(t *testing.T) {
+	t.Run("local head branch", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		a.init(w, sha1)
+		w.pushCommit(a, "x")
+		if got := w.folderHEAD(a); got != "ref: refs/heads/main" {
+			t.Fatalf("HEAD = %q, want ref: refs/heads/main", got)
+		}
+	})
+	t.Run("only branch", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		if err := os.MkdirAll(a.work, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		w.git(a.work, "init", "-b", "feature", "--object-format=sha1")
+		w.git(a.work, "remote", "add", "origin", "syncfolder::"+a.folder)
+		w.commit(a, "x")
+		w.git(a.work, "push", "origin", "feature:main")
+		if got := w.folderHEAD(a); got != "ref: refs/heads/main" {
+			t.Fatalf("HEAD = %q, want ref: refs/heads/main", got)
+		}
+	})
+	t.Run("HEAD destination fallback", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		a.init(w, sha1)
+		w.commit(a, "x")
+		w.git(a.work, "push", "origin", "HEAD:topic")
+		// The push event does not choose the HEAD: destination, but the view
+		// fallback still makes the only branch the remote HEAD.
+		if log := w.logMessage(a); strings.Contains(log, "HEAD updated") {
+			t.Fatalf("push event chose the HEAD push destination:\n%s", log)
+		}
+		if got := w.folderHEAD(a); got != "ref: refs/heads/topic" {
+			t.Fatalf("HEAD = %q, want ref: refs/heads/topic", got)
+		}
+	})
+	t.Run("deterministic", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		a.init(w, sha1)
+		w.commit(a, "x")
+		w.git(a.work, "push", "origin", "main:main", "HEAD:topic")
+		if got := w.folderHEAD(a); got != "ref: refs/heads/main" {
+			t.Fatalf("HEAD = %q, want ref: refs/heads/main", got)
+		}
+	})
+	t.Run("HEAD push with another branch", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		a.init(w, sha1)
+		w.commit(a, "x")
+		w.git(a.work, "branch", "zeta")
+		w.git(a.work, "push", "origin", "HEAD", "zeta")
+		if got := w.folderHEAD(a); got != "ref: refs/heads/main" {
+			t.Fatalf("HEAD = %q, want ref: refs/heads/main", got)
+		}
+	})
+	t.Run("object HEAD repaired", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		a.init(w, sha1)
+		x := w.pushCommit(a, "x")
+		w.replaceLog(a, "HEAD updated to "+x+"\nrefs/heads/main updated to "+x)
+
+		_, stderr, err := w.gitSplit(a.work, "fetch", "origin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(stderr, "HEAD holds an object, not a branch") {
+			t.Fatalf("missing warning for an object HEAD:\n%s", stderr)
+		}
+
+		y := w.pushCommit(a, "y")
+		if got := w.folderHEAD(a); got != "ref: refs/heads/main" {
+			t.Fatalf("HEAD = %q, want ref: refs/heads/main", got)
+		}
+		c := w.machine("c")
+		w.sync(a.folder, c.folder)
+		c.clone(w)
+		if got := w.revParse(c.work, "HEAD"); got != y {
+			t.Fatalf("clone HEAD = %s, want %s", got, y)
+		}
+	})
+}
+
+// TestImportIgnoresInsteadOf: the import runs without URLs, so a user's
+// url.*.insteadOf cannot redirect it.
+func TestImportIgnoresInsteadOf(t *testing.T) {
+	w, _, b, y, _ := setupBehind(t)
+	w.git(b.work, "config", "url."+filepath.Join(w.root, "bogus")+".insteadOf", w.root+"/")
+	out, err := w.run(b.work, "git", "push", "origin", "main")
+	if err == nil {
+		t.Fatalf("non-fast-forward push succeeded: %s", out)
+	}
+	if !strings.Contains(out, "non-fast-forward") {
+		t.Fatalf("insteadOf affected the import:\n%s", out)
+	}
+	if out, err := w.run(b.work, "git", "cat-file", "-e", y+"^{commit}"); err != nil {
+		t.Fatalf("advertised object not imported: %s", out)
+	}
+}
+
+// TestPartialClonePush: a blobless partial clone imports advertised objects
+// during push without lazy-fetching or deadlocking.
+func TestPartialClonePush(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	if err := os.MkdirAll(filepath.Dir(b.work), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.git(w.root, "clone", "--filter=blob:none", "syncfolder::"+b.folder, b.work)
+
+	y := w.pushCommit(a, "y")
+	w.sync(a.folder, b.folder)
+	z := w.commit(b, "z")
+	out, err := w.run(b.work, "git", "push", "origin", "main")
+	if err == nil {
+		t.Fatalf("non-fast-forward push succeeded: %s", out)
+	}
+	if !strings.Contains(out, "non-fast-forward") {
+		t.Fatalf("push did not report a non-fast-forward:\n%s", out)
+	}
+	if got := w.revParse(b.work, "HEAD"); got != z {
+		t.Fatalf("HEAD = %s, want %s", got, z)
+	}
+	if out, err := w.run(b.work, "git", "cat-file", "-e", y+"^{commit}"); err != nil {
+		t.Fatalf("advertised object not imported: %s", out)
+	}
+	if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != y {
+		t.Fatalf("main = %s, want %s", got, y)
+	}
+}
+
+// TestImportFailureAbortsPush: when an advertised object cannot be imported,
+// the session fails instead of reopening the fetch-first hole.
+func TestImportFailureAbortsPush(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.git(a.work, "tag", "-a", "-m", "tag", "v1", x)
+	w.git(a.work, "push", "origin", "v1")
+	w.sync(a.folder, b.folder)
+	b.init(w, sha1)
+
+	// Let b's cache accept the tag without downloading it into b.
+	w.git(b.work, "ls-remote", "origin")
+	packs, err := filepath.Glob(filepath.Join(b.folder, "objects", "pack", "*"))
+	if err != nil || len(packs) == 0 {
+		t.Fatalf("no packs to remove: %v", err)
+	}
+	for _, p := range packs {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.commit(b, "y")
+	before := w.logTip(b)
+	out, err := w.run(b.work, "git", "push", "origin", "main")
+	if err == nil {
+		t.Fatalf("push with a failing import succeeded: %s", out)
+	}
+	if !strings.Contains(out, "importing objects for push") {
+		t.Fatalf("push error does not mention the import:\n%s", out)
+	}
+	if w.logTip(b) != before {
+		t.Fatal("failed import recorded an event")
+	}
+}
+
+// folderSnapshot maps every file below dir to its content.
+func folderSnapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, err := os.ReadFile(p)
+			m[p] = string(b)
+			return err
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// setupRenamed returns c, which has a clone of a folder where older lost to
+// newer and is shown as older-<idA>.
+func setupRenamed(t *testing.T, older, newer string) (w *world, c *machine, x, idA string) {
+	t.Helper()
+	w = newWorld(t)
+	a, c := w.machine("a"), w.machine("c")
+	a.init(w, sha1)
+	w.pushCommit(a, "base")
+	x = w.pushCommit(a, "x")
+	w.git(a.work, "branch", older, x)
+	w.git(a.work, "push", "origin", older)
+	time.Sleep(1100 * time.Millisecond)
+	w.git(a.work, "push", "origin", x+":refs/heads/"+newer)
+	idA = w.cfg(a, "remote.origin.syncfolderid")
+	w.sync(a.folder, c.folder)
+	c.clone(w)
+	refs := w.lsRemote("", "syncfolder::"+c.folder)
+	if refs["refs/heads/"+newer] != x || refs["refs/heads/"+older+"-"+idA] != x {
+		t.Fatalf("unexpected clash view: %v", refs)
+	}
+	return w, c, x, idA
+}
+
+// TestPushToRenamedOriginal: a push to the original name of a shown renamed
+// ref still gets Git's non-fast-forward check.
+func TestPushToRenamedOriginal(t *testing.T) {
+	t.Run("D/F non-fast-forward", func(t *testing.T) {
+		w, c, x, idA := setupRenamed(t, "feature", "feature/x")
+		w.git(c.work, "checkout", "-q", "-b", "feature", x+"~1")
+		w.commit(c, "w")
+		before := w.logTip(c)
+		out, err := w.run(c.work, "git", "push", "origin", "feature")
+		if err == nil {
+			t.Fatalf("non-fast-forward push to the original name succeeded: %s", out)
+		}
+		if !strings.Contains(out, "non-fast-forward") {
+			t.Fatalf("push did not report a non-fast-forward:\n%s", out)
+		}
+		if w.logTip(c) != before {
+			t.Fatal("rejected push recorded an event")
+		}
+		refs := w.lsRemote("", "syncfolder::"+c.folder)
+		if refs["refs/heads/feature/x"] != x || refs["refs/heads/feature-"+idA] != x {
+			t.Fatalf("rejected push discarded an entry: %v", refs)
+		}
+	})
+	t.Run("D/F fast-forward", func(t *testing.T) {
+		w, c, x, _ := setupRenamed(t, "feature", "feature/x")
+		time.Sleep(1100 * time.Millisecond)
+		w.git(c.work, "checkout", "-q", "-b", "feature", x)
+		z := w.commit(c, "z")
+		out, err := w.run(c.work, "git", "push", "origin", "feature")
+		// Git's local refs/remotes update may fail on the D/F clash; it heals
+		// on the next fetch.
+		if err != nil {
+			t.Fatalf("push failed: %v\n%s", err, out)
+		}
+		if got := w.lsRemote("", "syncfolder::"+c.folder)["refs/heads/feature"]; got != z {
+			t.Fatalf("feature = %s, want %s", got, z)
+		}
+		if strings.Contains(w.logMessage(c), ", force") {
+			t.Fatalf("fast-forward recorded as force:\n%s", w.logMessage(c))
+		}
+	})
+	t.Run("case fast-forward", func(t *testing.T) {
+		w, c, x, _ := setupRenamed(t, "Topic", "topic")
+		time.Sleep(1100 * time.Millisecond)
+		w.git(c.work, "checkout", "-q", "-b", "Topic", x)
+		z := w.commit(c, "z")
+		out, err := w.run(c.work, "git", "push", "origin", "Topic")
+		// Git's local refs/remotes update may fail on the case clash; it heals
+		// on the next fetch.
+		if err != nil {
+			t.Fatalf("push failed: %v\n%s", err, out)
+		}
+		if got := w.lsRemote("", "syncfolder::"+c.folder)["refs/heads/Topic"]; got != z {
+			t.Fatalf("Topic = %s, want %s", got, z)
+		}
+		if strings.Contains(w.logMessage(c), ", force") {
+			t.Fatalf("fast-forward recorded as force:\n%s", w.logMessage(c))
+		}
+	})
+	t.Run("case non-fast-forward", func(t *testing.T) {
+		w, c, x, idA := setupRenamed(t, "Topic", "topic")
+		w.git(c.work, "checkout", "-q", "-b", "Topic", x+"~1")
+		w.commit(c, "w")
+		before := w.logTip(c)
+		out, err := w.run(c.work, "git", "push", "origin", "Topic")
+		if err == nil {
+			t.Fatalf("non-fast-forward push to the original name succeeded: %s", out)
+		}
+		if !strings.Contains(out, "non-fast-forward") {
+			t.Fatalf("push did not report a non-fast-forward:\n%s", out)
+		}
+		if w.logTip(c) != before {
+			t.Fatal("rejected push recorded an event")
+		}
+		refs := w.lsRemote("", "syncfolder::"+c.folder)
+		if refs["refs/heads/topic"] != x || refs["refs/heads/Topic-"+idA] != x {
+			t.Fatalf("rejected push discarded an entry: %v", refs)
+		}
+	})
+}
+
+// TestHeadFallbackClone: when the view has no usable HEAD, a clone still
+// checks out a shown branch.
+func TestHeadFallbackClone(t *testing.T) {
+	clone := func(t *testing.T, w *world, a *machine) (stdout, stderr string, err error) {
+		b := w.machine("b")
+		w.sync(a.folder, b.folder)
+		return w.runSplit(w.root, "git", "clone", "syncfolder::"+b.folder, b.work)
+	}
+	t.Run("object HEAD", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		a.init(w, sha1)
+		x := w.pushCommit(a, "x")
+		w.replaceLog(a, "HEAD updated to "+x+"\nrefs/heads/main updated to "+x)
+		_, stderr, err := clone(t, w, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(stderr, "nonexistent ref") {
+			t.Fatalf("clone warns about a dangling HEAD:\n%s", stderr)
+		}
+		if got := w.revParse(filepath.Join(w.root, "b", "work"), "HEAD"); got != x {
+			t.Fatalf("clone HEAD = %s, want %s", got, x)
+		}
+	})
+	t.Run("deleted target", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		a.init(w, sha1)
+		x := w.pushCommit(a, "x")
+		w.replaceLog(a, "HEAD updated to refs/heads/gone\nrefs/heads/main updated to "+x)
+		_, stderr, err := clone(t, w, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(stderr, "nonexistent ref") {
+			t.Fatalf("clone warns about a dangling HEAD:\n%s", stderr)
+		}
+		work := filepath.Join(w.root, "b", "work")
+		if got := w.revParse(work, "HEAD"); got != x {
+			t.Fatalf("clone HEAD = %s, want %s", got, x)
+		}
+		if got := strings.TrimSpace(w.git(work, "symbolic-ref", "HEAD")); got != "refs/heads/main" {
+			t.Fatalf("clone HEAD symref = %q, want refs/heads/main", got)
+		}
+	})
+	t.Run("no main", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.machine("a")
+		a.init(w, sha1)
+		x := w.commit(a, "x")
+		w.git(a.work, "branch", "feature")
+		w.git(a.work, "push", "origin", "feature")
+		w.replaceLog(a, "refs/heads/feature updated to "+x)
+		_, stderr, err := clone(t, w, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(stderr, "nonexistent ref") {
+			t.Fatalf("clone warns about a dangling HEAD:\n%s", stderr)
+		}
+		work := filepath.Join(w.root, "b", "work")
+		if got := w.revParse(work, "HEAD"); got != x {
+			t.Fatalf("clone HEAD = %s, want %s", got, x)
+		}
+		if got := strings.TrimSpace(w.git(work, "symbolic-ref", "HEAD")); got != "refs/heads/feature" {
+			t.Fatalf("clone HEAD symref = %q, want refs/heads/feature", got)
+		}
+	})
+}
+
+// TestLegacyNonCommitBranchIgnored: a non-commit branch value from an old log
+// is absent, so a plain push creates the branch normally.
+func TestLegacyNonCommitBranchIgnored(t *testing.T) {
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	tree := w.revParse(a.work, x+"^{tree}")
+	w.replaceLog(a, "refs/heads/bad updated to "+tree+"\nrefs/heads/main updated to "+x)
+
+	_, stderr, err := w.gitSplit(a.work, "fetch", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "non-commit") {
+		t.Fatalf("fetch did not warn about the non-commit branch:\n%s", stderr)
+	}
+	if _, ok := w.lsRemote("", "syncfolder::"+a.folder)["refs/heads/bad"]; ok {
+		t.Fatal("non-commit branch is shown")
+	}
+
+	y := w.commit(a, "y")
+	w.git(a.work, "push", "origin", y+":refs/heads/bad")
+	if got := w.lsRemote("", "syncfolder::"+a.folder)["refs/heads/bad"]; got != y {
+		t.Fatalf("bad = %s, want %s", got, y)
+	}
+	if log := w.logMessage(a); !strings.Contains(log, "refs/heads/bad updated to "+y) || strings.Contains(log, ", force") {
+		t.Fatalf("push not recorded as a normal create:\n%s", log)
+	}
+}
+
+// TestPushFromSubdirectoryAndWorktree: the helper works from both locations.
+// It passes on f705bef; it guards the new import path.
+func TestPushFromSubdirectoryAndWorktree(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	sub := filepath.Join(b.work, "sub", "dir")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	y := w.commit(b, "y")
+	w.git(sub, "push", "origin", "main")
+	if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != y {
+		t.Fatalf("main = %s, want %s", got, y)
+	}
+
+	wt := filepath.Join(w.root, "b", "wt")
+	w.git(b.work, "worktree", "add", "-q", "-b", "wtbranch", wt)
+	z := w.commit(&machine{name: "wt", work: wt, folder: b.folder}, "z")
+	w.git(wt, "push", "origin", "wtbranch")
+	if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/wtbranch"]; got != z {
+		t.Fatalf("wtbranch = %s, want %s", got, z)
+	}
+}
+
+// TestTreeFilterClonePush: a tree:0 partial clone can push.
+// It passes on f705bef; it guards the new import path.
+func TestTreeFilterClonePush(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	if err := os.MkdirAll(filepath.Dir(b.work), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.git(w.root, "clone", "--filter=tree:0", "syncfolder::"+b.folder, b.work)
+	y := w.commit(b, "y")
+	w.git(b.work, "push", "origin", "main")
+	if got := w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"]; got != y {
+		t.Fatalf("main = %s, want %s", got, y)
+	}
+}
+
+// TestImportIndexPackFailure: a failing index-pack aborts the push clearly and
+// records nothing.
+func TestImportIndexPackFailure(t *testing.T) {
+	w, _, b, _, _ := setupBehind(t)
+	packDir := filepath.Join(b.work, ".git", "objects", "pack")
+	if err := os.MkdirAll(packDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(packDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(packDir, 0o755)
+	before := w.logTip(b)
+	out, err := w.run(b.work, "git", "push", "origin", "main")
+	if err == nil {
+		t.Fatalf("push with a failing index-pack succeeded: %s", out)
+	}
+	for _, want := range []string{"importing objects for push", "index-pack"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("push error missing %q:\n%s", want, out)
+		}
+	}
+	if w.logTip(b) != before {
+		t.Fatal("failed import recorded an event")
+	}
+}

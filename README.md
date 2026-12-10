@@ -49,9 +49,10 @@ remote's name:
 
     git-remote-syncfolder --status origin
 
-## Supported platforms
+## Requirements
 
-macOS and Linux. Not Windows; use WSL there.
+- macOS or Linux. Windows is not supported; use WSL there.
+- Git 2.32 or newer (older versions ignore `GIT_CONFIG_GLOBAL`, which keeps your Git config out of the helper's internal Git calls).
 
 ## Install
 

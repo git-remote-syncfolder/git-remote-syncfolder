@@ -169,7 +169,9 @@ func (c *cache) refresh() (*state, error) {
 	for _, evs := range logs {
 		st.events = append(st.events, evs...)
 	}
-	st.view = eventlog.Combine(st.events, git.NewAncestry(c.Repo))
+	if st.view, err = eventlog.Combine(st.events, git.NewAncestry(c.Repo)); err != nil {
+		return nil, err
+	}
 	return st, c.writeView(st.view)
 }
 
@@ -265,17 +267,30 @@ func (c *cache) writeView(v eventlog.View) error {
 	for _, r := range v.Renamed {
 		warn("%s clashes with %s; shown as %s", r.Name.String(), r.Kept.String(), r.Shown.String())
 	}
-	for _, c := range v.Dropped {
-		warn("dropping ref %q: it collides with %q", c.Dropped.String(), c.Kept.String())
+	for _, d := range v.Dropped {
+		warn("dropping ref %q: it collides with %q", d.Dropped.String(), d.Kept.String())
 	}
-	if v.HeadTarget.String() != "" {
-		warn("HEAD points to %s, which is not shown; not advertising HEAD", v.HeadTarget.String())
-	}
-	created, err := syncRefs(c.Repo, v.Values())
+	want := v.Values()
+	created, err := syncRefs(c.Repo, want)
 	if err != nil {
-		created, err = syncRefsEach(c.Repo, v.Values())
+		created, err = syncRefsEach(c.Repo, want)
 		if err != nil {
 			return err
+		}
+	}
+	head, hasHead, err := setHead(c.Repo, v)
+	if err != nil {
+		return err
+	}
+	for _, ig := range v.Ignored {
+		if ig.Ref.IsHEAD() {
+			if hasHead {
+				warn("%s; using %s", ig.Reason, head.String())
+			} else {
+				warn("%s; no branch to use", ig.Reason)
+			}
+		} else {
+			warn("ignoring %s: %s", ig.Ref.String(), ig.Reason)
 		}
 	}
 	var diverged []eventlog.RefName
@@ -290,7 +305,59 @@ func (c *cache) writeView(v eventlog.View) error {
 	for _, ref := range diverged {
 		c.diverged(v, ref)
 	}
-	return err
+	return nil
+}
+
+// setHead points g's HEAD at the view HEAD if stored, else a stored branch;
+// it never leaves HEAD dangling.
+func setHead(g git.Repo, v eventlog.View) (eventlog.RefName, bool, error) {
+	want := v.Values()
+	cur, err := refs(g)
+	if err != nil {
+		return eventlog.RefName{}, false, err
+	}
+	if value, ok := want[eventlog.Head]; ok {
+		if target, ok := value.Ref(); ok {
+			if targetValue, ok := want[target]; ok && cur[target] == targetValue {
+				if _, err := g.Run("symbolic-ref", "HEAD", target.String()); err != nil {
+					return eventlog.RefName{}, false, err
+				}
+				return target, true, nil
+			}
+		}
+	}
+	var branches []eventlog.RefName
+	for ref, rv := range v.Refs {
+		if ref.IsBranch() && cur[ref] == rv.Live()[0].Value {
+			branches = append(branches, ref)
+		}
+	}
+	target, ok := pickHead(branches, eventlog.RefName{})
+	if !ok {
+		return eventlog.RefName{}, false, nil
+	}
+	if _, err := g.Run("symbolic-ref", "HEAD", target.String()); err != nil {
+		return eventlog.RefName{}, false, err
+	}
+	return target, true, nil
+}
+
+// pickHead returns prefer if present, else main, else the first in name order.
+func pickHead(branches []eventlog.RefName, prefer eventlog.RefName) (eventlog.RefName, bool) {
+	if len(branches) == 0 {
+		return eventlog.RefName{}, false
+	}
+	branches = slices.Clone(branches)
+	slices.SortFunc(branches, func(x, y eventlog.RefName) int { return strings.Compare(x.String(), y.String()) })
+	if prefer.String() != "" && slices.Contains(branches, prefer) {
+		return prefer, true
+	}
+	for _, ref := range branches {
+		if ref.String() == "refs/heads/main" {
+			return ref, true
+		}
+	}
+	return branches[0], true
 }
 
 // diverged prints one block for a ref whose conflict names just appeared: the

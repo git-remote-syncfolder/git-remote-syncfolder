@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,30 @@ import (
 
 // pushSpec is one "push [+]<src>:<dst>" command; src is empty for a delete.
 type pushSpec struct{ src, dst string }
+
+// Status texts Git's transport-helper.c recognizes; otherRefRejected is ours
+// and Git prints it verbatim.
+const (
+	otherRefRejected = "another ref in this push was rejected"
+	funnyRefname     = "funny refname"
+	nonCommit        = "invalid new value provided"
+	// headPush rejects explicit pushes to HEAD; only the helper sets it.
+	headPush = "cannot push to HEAD"
+)
+
+// pushRejection is a push rejected before anything is written; statuses holds
+// one protocol message per spec, in the same order.
+type pushRejection struct {
+	statuses []string
+}
+
+// Error returns the first specific rejection.
+func (r *pushRejection) Error() string {
+	if i := slices.IndexFunc(r.statuses, func(s string) bool { return s != otherRefRejected }); i >= 0 {
+		return r.statuses[i]
+	}
+	return otherRefRejected
+}
 
 // push reads the batch of push commands starting with arg, applies it as one
 // event and reports the result for every ref.
@@ -34,11 +59,20 @@ func (h *helper) push(arg string, in *bufio.Reader, out io.Writer) error {
 		line = strings.TrimSuffix(l, "\n")
 	}
 	err := h.apply(specs)
-	for _, s := range specs {
-		writePushResult(out, s.dst, err)
+	for i, s := range specs {
+		writePushResult(out, s.dst, specError(err, i))
 	}
 	fmt.Fprintln(out)
 	return nil
+}
+
+// specError returns the error to report for spec i of a rejected push.
+func specError(err error, i int) error {
+	var r *pushRejection
+	if errors.As(err, &r) {
+		return errors.New(r.statuses[i])
+	}
+	return err
 }
 
 // writePushResult reports one push command on the protocol stream.
@@ -71,23 +105,41 @@ func (h *helper) apply(specs []pushSpec) error {
 	}
 	c := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects)
 	anc, v := git.NewAncestry(c), h.st.view
+	advertised := v.Values()
 	head, _ := git.Working.Run("symbolic-ref", "-q", "HEAD")
-	_, hasHead := v.Refs[eventlog.Head]
 	changes := map[eventlog.RefName]*eventlog.Change{}
+	statuses := make([]string, len(specs))
+	setStatus := func(i int, status string) {
+		if status != "" {
+			statuses[i] = status
+		}
+	}
 	get := func(ref eventlog.RefName) *eventlog.Change {
 		if changes[ref] == nil {
 			changes[ref] = &eventlog.Change{Ref: ref, Value: eventlog.DeleteValue()}
 		}
 		return changes[ref]
 	}
-	for _, s := range specs {
+	for i, s := range specs {
 		dst, err := eventlog.ParseRef(s.dst)
 		if err != nil {
-			return fmt.Errorf("%q is not a valid ref", s.dst)
+			setStatus(i, err.Error())
+			continue
+		}
+		// HEAD is not advertised for push; Git maps main:HEAD to refs/heads/HEAD.
+		if dst.IsHEAD() || s.src != "" && dst.String() == "refs/heads/HEAD" {
+			setStatus(i, headPush)
+			continue
+		}
+		// receive-pack allows one-level names such as refs/stash only for deletes.
+		if s.src != "" && !strings.Contains(strings.TrimPrefix(dst.String(), "refs/"), "/") {
+			setStatus(i, funnyRefname)
+			continue
 		}
 		if e, ok := v.Names[dst]; ok {
 			if s.src != "" {
-				return fmt.Errorf("%s is a conflict branch and accepts only deletes; merge it into %s", s.dst, e.Ref)
+				setStatus(i, fmt.Sprintf("%s is a conflict branch and accepts only deletes; merge it into %s", s.dst, e.Ref))
+				continue
 			}
 			ch := get(e.Ref)
 			ch.Replaces = append(ch.Replaces, e.ID)
@@ -102,16 +154,33 @@ func (h *helper) apply(specs []pushSpec) error {
 			if ch.Value, err = eventlog.ParseValue(raw, format); err != nil {
 				return err
 			}
-			name, _ := git.Working.Run("rev-parse", "--symbolic-full-name", s.src)
-			if head != "" && name == head && dst.IsBranch() && !hasHead {
-				if value, err := eventlog.ParseValue(dst.String(), format); err == nil {
-					get(eventlog.Head).Value = value
+			if oid, ok := ch.Value.OID(); ok && dst.IsBranch() {
+				typ, err := git.Working.Run("cat-file", "-t", oid.String())
+				if err != nil {
+					return err
+				}
+				if typ != "commit" {
+					setStatus(i, nonCommit)
+					continue
 				}
 			}
 		}
 		rv := v.Ref(dst)
 		ch.Rewrite = rv.Rewrite(ch.Value, anc)
 		ch.Replaces = append(ch.Replaces, rv.Replaces(ch.Value, h.self, anc)...)
+	}
+	if _, hasHead := advertised[eventlog.Head]; !hasHead {
+		if value, ok := firstPushHead(head, v, changes, specs, format); ok {
+			get(eventlog.Head).Value = value
+		}
+	}
+	if slices.ContainsFunc(statuses, func(s string) bool { return s != "" }) {
+		for i, status := range statuses {
+			if status == "" {
+				statuses[i] = otherRefRejected
+			}
+		}
+		return &pushRejection{statuses: statuses}
 	}
 	if h.dryRun {
 		return nil
@@ -146,7 +215,49 @@ func (h *helper) apply(specs []pushSpec) error {
 		os.RemoveAll(h.c.dir)
 		h.c = nil
 	}
-	return h.refresh()
+	if err := h.refresh(); err != nil {
+		warn("push recorded, but refreshing the cache failed: %v", err)
+	}
+	return nil
+}
+
+// firstPushHead picks HEAD for the first push: the local HEAD branch if shown,
+// else a deterministic branch, except when that branch is pushed from HEAD.
+func firstPushHead(head string, v eventlog.View, changes map[eventlog.RefName]*eventlog.Change, specs []pushSpec, format string) (eventlog.Value, bool) {
+	branches := map[eventlog.RefName]bool{}
+	for ref := range v.Refs {
+		if ref.IsBranch() {
+			branches[ref] = true
+		}
+	}
+	for ref, ch := range changes {
+		if !ref.IsBranch() {
+			continue
+		}
+		if ch.Value.IsDelete() {
+			delete(branches, ref)
+		} else {
+			branches[ref] = true
+		}
+	}
+	prefer := eventlog.RefName{}
+	if ref, err := eventlog.ParseRef(head); err == nil {
+		prefer = ref
+	}
+	chosen, ok := pickHead(slices.Collect(maps.Keys(branches)), prefer)
+	if !ok {
+		return eventlog.Value{}, false
+	}
+	for _, s := range specs {
+		if s.src != "HEAD" {
+			continue
+		}
+		if dst, err := eventlog.ParseRef(s.dst); err == nil && dst == chosen {
+			return eventlog.Value{}, false
+		}
+	}
+	value, err := eventlog.ParseValue(chosen.String(), format)
+	return value, err == nil
 }
 
 // write stores the objects of ev, commits it on ownTip and sets the own
@@ -180,22 +291,29 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, anc
 	if ev.ID, err = g.Pipe(eventlog.Format(ev.Changes), args...); err != nil {
 		return err
 	}
-	post := eventlog.Combine(append(slices.Clip(h.st.events), ev), anc)
+	post, err := eventlog.Combine(append(slices.Clip(h.st.events), ev), anc)
+	if err != nil {
+		return err
+	}
 	want := post.Values()
 	for name := range post.Names {
 		delete(want, name)
 	}
 	logRef := "refs/syncfolder/log"
 	old := cmp.Or(ownTip, strings.Repeat("0", len(ev.ID)))
-	if _, err = syncRefs(g, want, "update "+logRef+" "+ev.ID+" "+old); err == nil {
-		return nil
-	}
-	// The event log is mandatory; plain refs are only a recovery snapshot.
-	if cur, _ := g.Run("for-each-ref", "--format=%(objectname)", logRef); cur != ev.ID {
-		if _, err := g.Run("update-ref", logRef, ev.ID, old); err != nil {
+	if _, err = syncRefs(g, want, "update "+logRef+" "+ev.ID+" "+old); err != nil {
+		// The event log is mandatory; plain refs are only a recovery snapshot.
+		if cur, _ := g.Run("for-each-ref", "--format=%(objectname)", logRef); cur != ev.ID {
+			if _, err := g.Run("update-ref", logRef, ev.ID, old); err != nil {
+				return err
+			}
+		}
+		if _, err := syncRefsEach(g, want); err != nil {
 			return err
 		}
 	}
-	_, err = syncRefsEach(g, want)
-	return err
+	if _, _, err := setHead(g, post); err != nil {
+		warn("push recorded, but setting HEAD in the checkout's snapshot failed: %v", err)
+	}
+	return nil
 }

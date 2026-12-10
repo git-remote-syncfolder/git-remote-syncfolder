@@ -72,6 +72,32 @@ A delete is a push without a value.
 Deleting `{ref}-{checkout ID}` replaces only that entry.
 Pushing a commit to such a conflict name is rejected; merge it instead.
 
+## Pushing
+
+The helper does not re-implement Git's push rules; Git checks them itself.
+Before sending a push, Git compares it with the values the helper advertises.
+It rejects a non-fast-forward without force, a stale `--force-with-lease`, and a moved tag.
+For that, Git needs the advertised commits locally.
+Without them, Git passes the push on unchecked.
+
+So before advertising, the helper copies the objects of all advertised refs into the local repo.
+It changes no ref, like a fetch that updates nothing.
+The cache stays locked until the push ends, so the advertised values stay valid.
+Renamed and dropped names are advertised too, so Git checks pushes to them.
+
+A push that reaches the helper has passed Git's checks.
+An update to a commit that does not contain the shown one is therefore forced, and recorded as such.
+
+The helper only checks what a Git server checks on its side, plus this remote's own rules:
+
+- a branch must hold a commit;
+- a ref without a namespace, like `refs/stash`, can only be deleted;
+- `HEAD` can't be pushed; the helper sets it on the first push;
+- a conflict name accepts only deletes;
+- `refs/syncfolder/` is reserved.
+
+If one of these rejects a ref, the whole push is rejected.
+
 ## Name clashes
 
 Git can't store some pairs of names together.
@@ -89,6 +115,10 @@ Each checkout has a private bare repo in `.git/syncfolder/{checkout ID}/`.
 It holds the last complete log of each checkout and the combined view.
 Git fetches from it, not from the folder.
 If a ref can't be stored there, only that ref is skipped, with a warning.
+
+Values a server could not hold are ignored, with a warning: an object in `HEAD`, or a non-commit on a branch.
+Older versions could record them.
+Without a usable `HEAD`, the cache points it at `main`, or else at the first branch by name.
 
 ## Copied checkouts
 

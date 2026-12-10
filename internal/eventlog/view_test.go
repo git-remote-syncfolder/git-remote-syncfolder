@@ -1,6 +1,7 @@
 package eventlog
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -21,6 +22,14 @@ func (d dag) IsAncestor(a, b OID) bool {
 		return false
 	}
 	return a == b || slices.ContainsFunc(d.parents[b], func(p OID) bool { return d.IsAncestor(a, p) })
+}
+
+func (d dag) Commits(ids []OID) (map[OID]bool, error) {
+	res := make(map[OID]bool, len(ids))
+	for _, id := range ids {
+		res[id] = id != (OID{})
+	}
+	return res, nil
 }
 
 func (d dag) Independent(values []OID) []OID {
@@ -59,6 +68,15 @@ func testRefs(vals ...string) []OID {
 		ids[i] = o(v)
 	}
 	return ids
+}
+
+func combine(t *testing.T, events []Event, a Ancestry) View {
+	t.Helper()
+	v, err := Combine(events, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }
 
 // graph: c1 ← c2 ← c3, c1 ← d2, c1 ← x2, m merges c2 and d2; tags t1..t3 on c1..c3; tr is a tree.
@@ -140,7 +158,7 @@ func checkRename(t *testing.T, v View, name, kept, shown, value string) {
 }
 
 func TestViewSingleAndReplaced(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c1\nrefs/heads/old updated to c1\n"),
 		ev(t, "e2", "A", 2, "refs/heads/main updated to c2, replaces e1\nrefs/heads/old deleted, replaces e1\n"),
 	}, graph)
@@ -151,7 +169,7 @@ func TestViewSingleAndReplaced(t *testing.T) {
 }
 
 func TestViewHidesContainedEntries(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 2, "refs/heads/main updated to c1\n"),
 		ev(t, "f1", "B", 1, "refs/heads/main updated to c2\n"),
 	}, graph)
@@ -164,7 +182,7 @@ func TestViewConflictShowsNewestAsWinner(t *testing.T) {
 		ev(t, "f1", "B", 2, "refs/heads/main updated to d2\n"),
 	}
 	// B is newest and wins; A's entry is the conflict name, its own ID too.
-	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "d2", "refs/heads/main-A": "c2"})
+	checkView(t, combine(t, events, graph), map[string]string{"refs/heads/main": "d2", "refs/heads/main-A": "c2"})
 }
 
 func TestViewConflictTieBreaksByCheckout(t *testing.T) {
@@ -172,11 +190,11 @@ func TestViewConflictTieBreaksByCheckout(t *testing.T) {
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "f1", "B", 1, "refs/heads/main updated to d2\n"),
 	}
-	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "c2", "refs/heads/main-B": "d2"})
+	checkView(t, combine(t, events, graph), map[string]string{"refs/heads/main": "c2", "refs/heads/main-B": "d2"})
 }
 
 func TestViewNeverHidesRewrite(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c1, force\n"),
 		ev(t, "f1", "B", 2, "refs/heads/main updated to c2\n"),
 	}, graph)
@@ -188,9 +206,9 @@ func TestViewSameValueCountsOnce(t *testing.T) {
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "f1", "B", 2, "refs/heads/main updated to c2\n"),
 	}
-	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "c2"})
+	checkView(t, combine(t, events, graph), map[string]string{"refs/heads/main": "c2"})
 	events = append(events, ev(t, "g1", "C", 3, "refs/heads/main updated to d2\n"))
-	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "d2", "refs/heads/main-A": "c2", "refs/heads/main-B": "c2"})
+	checkView(t, combine(t, events, graph), map[string]string{"refs/heads/main": "d2", "refs/heads/main-A": "c2", "refs/heads/main-B": "c2"})
 }
 
 func TestViewUpdateBeatsConcurrentDelete(t *testing.T) {
@@ -198,13 +216,13 @@ func TestViewUpdateBeatsConcurrentDelete(t *testing.T) {
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c1\n"),
 		ev(t, "e2", "A", 2, "refs/heads/main deleted, replaces e1\n"),
 	}
-	checkView(t, Combine(events, graph), map[string]string{})
+	checkView(t, combine(t, events, graph), map[string]string{})
 	events = append(events, ev(t, "f1", "B", 1, "refs/heads/main updated to c1\n"))
-	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "c1"})
+	checkView(t, combine(t, events, graph), map[string]string{"refs/heads/main": "c1"})
 }
 
 func TestViewPeelsTagsOnly(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/tags/v updated to t1\nrefs/tags/w updated to tr\n"),
 		ev(t, "f1", "B", 2, "refs/tags/v updated to t2\nrefs/tags/w updated to c1\n"),
 	}, graph)
@@ -212,7 +230,7 @@ func TestViewPeelsTagsOnly(t *testing.T) {
 }
 
 func TestViewHeadHasNoConflictNames(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c1\n"),
 		ev(t, "e2", "B", 2, "refs/heads/dev updated to c2\n"),
 		ev(t, "f1", "A", 1, "HEAD updated to refs/heads/main\n"),
@@ -222,7 +240,7 @@ func TestViewHeadHasNoConflictNames(t *testing.T) {
 }
 
 func TestViewOlderCaseVariantRenamed(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/Topic updated to c1\n"),
 		ev(t, "f1", "B", 2, "refs/heads/topic updated to c2\n"),
 	}, graph)
@@ -235,7 +253,7 @@ func TestViewOlderCaseVariantRenamed(t *testing.T) {
 }
 
 func TestViewConflictNameDoesNotOverwriteRef(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "e2", "B", 3, "refs/heads/main updated to d2\n"),
 		ev(t, "e3", "C", 2, "refs/heads/main-A updated to x2\n"),
@@ -245,7 +263,7 @@ func TestViewConflictNameDoesNotOverwriteRef(t *testing.T) {
 }
 
 func TestViewConflictNameDFDoesNotBrick(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "e2", "B", 3, "refs/heads/main updated to d2\n"),
 		ev(t, "e3", "C", 2, "refs/heads/main-A/x updated to x2\n"),
@@ -255,27 +273,31 @@ func TestViewConflictNameDFDoesNotBrick(t *testing.T) {
 }
 
 func TestViewHeadDroppedWithRenamedTarget(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c1\n"),
 		ev(t, "e2", "B", 2, "refs/heads/Main updated to d2\n"),
 		ev(t, "e3", "C", 3, "HEAD updated to refs/heads/main\n"),
 	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/Main": "d2", "refs/heads/main-A": "c1"})
 	checkRename(t, v, "refs/heads/main", "refs/heads/Main", "refs/heads/main-A", "c1")
-	if v.HeadTarget.String() != "refs/heads/main" {
-		t.Fatalf("HEAD target = %q", v.HeadTarget)
+	if !slices.ContainsFunc(v.Ignored, func(ig Ignored) bool {
+		return ig.Ref == Head && ig.Reason == "HEAD points to refs/heads/main, which is not shown"
+	}) {
+		t.Fatalf("ignored = %v, want the dropped HEAD target", v.Ignored)
 	}
 }
 
 func TestViewHeadDroppedWithDeletedTarget(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c1\n"),
 		ev(t, "e2", "A", 2, "refs/heads/main deleted, replaces e1\n"),
 		ev(t, "e3", "B", 3, "HEAD updated to refs/heads/main\n"),
 	}, graph)
 	checkView(t, v, map[string]string{})
-	if v.HeadTarget.String() != "refs/heads/main" {
-		t.Fatalf("HEAD target = %q", v.HeadTarget)
+	if !slices.ContainsFunc(v.Ignored, func(ig Ignored) bool {
+		return ig.Ref == Head && ig.Reason == "HEAD points to refs/heads/main, which is not shown"
+	}) {
+		t.Fatalf("ignored = %v, want the deleted HEAD target", v.Ignored)
 	}
 }
 
@@ -289,7 +311,7 @@ func TestViewDFNewestWins(t *testing.T) {
 		{"long newest", "refs/heads/feature/x", "refs/heads/feature", "refs/heads/feature/x updated to c1\n", "refs/heads/feature updated to c2\n", map[string]string{"refs/heads/feature": "c2", "refs/heads/feature-A/x": "c1"}, "refs/heads/feature-A/x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := Combine([]Event{
+			v := combine(t, []Event{
 				ev(t, "e1", "A", 1, tc.msg1),
 				ev(t, "f1", "B", 2, tc.msg2),
 			}, graph)
@@ -309,7 +331,7 @@ func TestViewRenameExamples(t *testing.T) {
 		{"simple fold", "refs/heads/s", "refs/heads/ſ", "refs/heads/s-A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := Combine([]Event{
+			v := combine(t, []Event{
 				ev(t, "e1", "A", 1, tc.ref1+" updated to c1\n"),
 				ev(t, "f1", "B", 2, tc.ref2+" updated to c2\n"),
 			}, graph)
@@ -322,7 +344,7 @@ func TestViewRenameExamples(t *testing.T) {
 }
 
 func TestViewRenamedNameStillCollides(t *testing.T) {
-	v := Combine([]Event{
+	v := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/Feature/x updated to c1\n"),
 		ev(t, "e2", "B", 2, "refs/heads/feature/y updated to c2\n"),
 		ev(t, "e3", "C", 3, "refs/heads/Feature-A/x updated to c3\n"),
@@ -333,13 +355,176 @@ func TestViewRenamedNameStillCollides(t *testing.T) {
 	}
 }
 
+func TestViewIgnoresObjectHEAD(t *testing.T) {
+	v := combine(t, []Event{ev(t, "e1", "A", 1, "HEAD updated to c1\n")}, graph)
+	if _, ok := v.Values()[Head]; ok {
+		t.Fatalf("Values kept an object HEAD: %v", v.Values())
+	}
+	if len(v.Ignored) != 1 || v.Ignored[0].Ref != Head || v.Ignored[0].Reason != "HEAD holds an object, not a branch" {
+		t.Fatalf("ignored = %v, want the object HEAD", v.Ignored)
+	}
+	v = combine(t, []Event{
+		ev(t, "e0", "A", 1, "refs/heads/main updated to c1\n"),
+		ev(t, "e2", "A", 2, "HEAD updated to refs/heads/main\n"),
+	}, graph)
+	if got := v.Values()[Head].String(); got != "refs/heads/main" {
+		t.Fatalf("Values HEAD = %q, want the symref", got)
+	}
+	// An object HEAD is absent, so a symref still shows.
+	v = combine(t, []Event{
+		ev(t, "e0", "A", 1, "refs/heads/main updated to c1\n"),
+		ev(t, "e1", "A", 3, "HEAD updated to c1\n"),
+		ev(t, "e2", "B", 2, "HEAD updated to refs/heads/main\n"),
+	}, graph)
+	if got := v.Values()[Head].String(); got != "refs/heads/main" {
+		t.Fatalf("Values HEAD = %q, want the symref past the object", got)
+	}
+	if len(v.Ignored) != 0 {
+		t.Fatalf("ignored = %v, want none while HEAD is shown", v.Ignored)
+	}
+}
+
+func TestPushTargetsIncludeRenamedAndDropped(t *testing.T) {
+	v := combine(t, []Event{
+		ev(t, "e1", "A", 1, "refs/heads/feature updated to c1\n"),
+		ev(t, "e2", "B", 2, "refs/heads/feature/x updated to c2\n"),
+	}, graph)
+	targets := v.PushTargets()
+	if got := targets[r("refs/heads/feature")].String(); got != "c1" {
+		t.Fatalf("renamed original = %q, want c1", got)
+	}
+	if got := targets[r("refs/heads/feature/x")].String(); got != "c2" {
+		t.Fatalf("shown ref = %q, want c2", got)
+	}
+
+	v = combine(t, []Event{
+		ev(t, "e1", "A", 1, "refs/heads/Feature/x updated to c1\n"),
+		ev(t, "e2", "B", 2, "refs/heads/feature/y updated to c2\n"),
+		ev(t, "e3", "C", 3, "refs/heads/Feature-A/x updated to c3\n"),
+	}, graph)
+	if got := v.PushTargets()[r("refs/heads/Feature/x")].String(); got != "c1" {
+		t.Fatalf("dropped original = %q, want c1", got)
+	}
+	if got := v.Ref(r("refs/heads/Feature/x")).Live()[0].Value.String(); got != "c1" {
+		t.Fatalf("dropped view = %q, want c1", got)
+	}
+}
+
+// TestPushTargetsKeepSpecificConflictValue: a real branch named like a
+// conflict name keeps its own value; the renamed conflict entry keeps its own.
+func TestPushTargetsKeepSpecificConflictValue(t *testing.T) {
+	v := combine(t, []Event{
+		ev(t, "e1", "A", 2, "refs/heads/main updated to c2\n"),
+		ev(t, "e2", "B", 1, "refs/heads/main updated to d2\n"),
+		ev(t, "e3", "C", 3, "refs/heads/main-B updated to c3\n"),
+	}, graph)
+	targets := v.PushTargets()
+	if got := targets[r("refs/heads/main")].String(); got != "c2" {
+		t.Fatalf("main = %q, want c2", got)
+	}
+	if got := targets[r("refs/heads/main-B")].String(); got != "c3" {
+		t.Fatalf("real main-B = %q, want c3", got)
+	}
+	if got := targets[r("refs/heads/main-B-B")].String(); got != "d2" {
+		t.Fatalf("renamed conflict = %q, want d2", got)
+	}
+}
+
+// TestCombineCallsCommitsOnce: branch values are batched in one ancestry call.
+func TestCombineCallsCommitsOnce(t *testing.T) {
+	event := Event{ID: "e1", Checkout: "A", Date: 1}
+	for i := range 50 {
+		event.Changes = append(event.Changes, Change{
+			Ref:   r(fmt.Sprintf("refs/heads/b%02d", i)),
+			Value: obj(fmt.Sprintf("%040x", i)),
+		})
+	}
+	a := &countingAncestry{dag: graph}
+	combine(t, []Event{event}, a)
+	if a.calls != 1 {
+		t.Fatalf("Commits called %d times, want 1", a.calls)
+	}
+}
+
+type countingAncestry struct {
+	dag
+	calls int
+}
+
+func (a *countingAncestry) Commits(ids []OID) (map[OID]bool, error) {
+	a.calls++
+	return a.dag.Commits(ids)
+}
+
+// nonCommitAncestry reports the listed ids as non-commits.
+type nonCommitAncestry struct {
+	dag
+	bad map[OID]bool
+}
+
+func (a nonCommitAncestry) Commits(ids []OID) (map[OID]bool, error) {
+	res, err := a.dag.Commits(ids)
+	if err != nil {
+		return nil, err
+	}
+	for id := range a.bad {
+		if _, ok := res[id]; ok {
+			res[id] = false
+		}
+	}
+	return res, nil
+}
+
+func TestCombineIgnoresNonCommitBranch(t *testing.T) {
+	v := combine(t, []Event{
+		ev(t, "e1", "A", 1, "refs/heads/main updated to c1\nrefs/heads/bad updated to tr\n"),
+	}, nonCommitAncestry{dag: graph, bad: map[OID]bool{o("tr"): true}})
+	if _, ok := v.Refs[r("refs/heads/bad")]; ok {
+		t.Fatalf("non-commit branch shown: %v", v.Refs)
+	}
+	if len(v.Ignored) != 1 || v.Ignored[0].Ref != r("refs/heads/bad") ||
+		v.Ignored[0].Reason != "it holds a non-commit, which a server would reject" {
+		t.Fatalf("ignored = %v, want refs/heads/bad", v.Ignored)
+	}
+	if _, ok := v.Values()[r("refs/heads/bad")]; ok {
+		t.Fatalf("non-commit branch has a value: %v", v.Values())
+	}
+}
+
+// TestIgnoredSkipsRenamedOriginal: a non-commit on a ref that is still shown
+// renamed does not warn again.
+func TestIgnoredSkipsRenamedOriginal(t *testing.T) {
+	v := combine(t, []Event{
+		ev(t, "e1", "A", 1, "refs/heads/feature updated to c1\n"),
+		ev(t, "e2", "B", 2, "refs/heads/feature/x updated to c2\n"),
+		ev(t, "e3", "A", 3, "refs/heads/feature updated to tr\n"),
+	}, nonCommitAncestry{dag: graph, bad: map[OID]bool{o("tr"): true}})
+	if len(v.Renamed) != 1 || v.Renamed[0].Name != r("refs/heads/feature") {
+		t.Fatalf("renamed = %v, want refs/heads/feature", v.Renamed)
+	}
+	if len(v.Ignored) != 0 {
+		t.Fatalf("ignored = %v, want none for a renamed original", v.Ignored)
+	}
+}
+
+func TestCombineCommitsError(t *testing.T) {
+	_, err := Combine([]Event{ev(t, "e1", "A", 1, "refs/heads/main updated to c1\n")}, errorAncestry{graph})
+	if err == nil || err.Error() != "boom" {
+		t.Fatalf("Combine error = %v, want boom", err)
+	}
+}
+
+type errorAncestry struct{ dag }
+
+func (errorAncestry) Commits([]OID) (map[OID]bool, error) { return nil, errors.New("boom") }
+
 func TestViewTieBreaksByEventID(t *testing.T) {
 	events := []Event{
 		ev(t, "e2", "A", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "e1", "A", 1, "refs/heads/main updated to d2\n"),
 	}
-	a := Combine(events, graph)
-	b := Combine([]Event{events[1], events[0]}, graph)
+	a := combine(t, events, graph)
+	b := combine(t, []Event{events[1], events[0]}, graph)
 	if !maps.Equal(a.Values(), b.Values()) {
 		t.Fatalf("views differ: %v vs %v", a.Values(), b.Values())
 	}
@@ -349,7 +534,7 @@ func TestViewTieBreaksByEventID(t *testing.T) {
 }
 
 func TestReplaces(t *testing.T) {
-	rv := Combine([]Event{
+	rv := combine(t, []Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c2\n"), // shown
 		ev(t, "f1", "B", 1, "refs/heads/main updated to c1\n"), // hidden
 		ev(t, "g1", "C", 1, "refs/heads/main updated to d2\n"), // live, contained by m
@@ -375,7 +560,7 @@ func TestReplaces(t *testing.T) {
 }
 
 func TestReplacesAlwaysReplacesOwnEntry(t *testing.T) {
-	rv := Combine([]Event{
+	rv := combine(t, []Event{
 		ev(t, "e1", "A", 2, "refs/heads/main updated to c2\n"), // winner
 		ev(t, "f1", "B", 1, "refs/heads/main updated to d2\n"), // own, divergent
 	}, graph).Refs[r("refs/heads/main")]
@@ -389,7 +574,7 @@ func TestReplacesAlwaysReplacesOwnEntry(t *testing.T) {
 }
 
 func TestRewrite(t *testing.T) {
-	rv := Combine([]Event{ev(t, "e1", "A", 1, "refs/heads/main updated to c2\nrefs/tags/v updated to t2\n")}, graph).Refs
+	rv := combine(t, []Event{ev(t, "e1", "A", 1, "refs/heads/main updated to c2\nrefs/tags/v updated to t2\n")}, graph).Refs
 	for _, tc := range []struct {
 		ref   RefName
 		value Value
@@ -420,7 +605,7 @@ func TestCombineManyRefsIsFast(t *testing.T) {
 		})
 	}
 	start := time.Now()
-	v := Combine([]Event{event}, graph)
+	v := combine(t, []Event{event}, graph)
 	d := time.Since(start)
 	if d >= time.Second {
 		t.Fatalf("combining 20000 refs took %v", d)
