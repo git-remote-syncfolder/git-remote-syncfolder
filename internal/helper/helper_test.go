@@ -662,7 +662,8 @@ func TestOpenCacheResetsRejectedRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commit, err := g.Pipe("x\n", "commit-tree", tree)
+	commit, err := g.With("GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
+		"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e").Pipe("x\n", "commit-tree", tree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +713,8 @@ func TestRefsHideReservedNamespace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		commit, err := g.Pipe("x\n", "commit-tree", tree)
+		commit, err := g.With("GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
+			"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e").Pipe("x\n", "commit-tree", tree)
 		if err != nil {
 			t.Fatal(err)
 		}
