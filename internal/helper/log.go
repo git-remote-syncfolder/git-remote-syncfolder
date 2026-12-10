@@ -25,30 +25,28 @@ func Log(args []string) error {
 	return cmd.Run()
 }
 
-// cachedRemote is a syncfolder remote of the checkout and its cache.
-type cachedRemote struct{ name, url, id, cache string }
+// cachedRemote is a syncfolder remote of the checkout and its cache; base is
+// the directory its relative URL resolves against.
+type cachedRemote struct{ name, url, id, cache, base string }
 
-// findRemote enters the checkout and picks the remote: a first argument
+// findRemote finds the checkout and picks the remote: a first argument
 // without a leading "-" names it, else the checkout's only syncfolder remote.
 // It returns the other arguments.
 func findRemote(args []string) (cachedRemote, []string, error) {
-	if err := enterCheckout(); err != nil {
+	repo, base, err := findCheckout()
+	if err != nil {
 		return cachedRemote{}, nil, err
 	}
-	var r cachedRemote
+	r := cachedRemote{base: base}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		r.name, args = args[0], args[1:]
-	} else {
-		var err error
-		if r.name, err = onlySyncfolderRemote(); err != nil {
-			return cachedRemote{}, nil, err
-		}
-	}
-	var err error
-	if r.url, r.id, err = syncfolderRemote(r.name); err != nil {
+	} else if r.name, err = onlySyncfolderRemote(repo); err != nil {
 		return cachedRemote{}, nil, err
 	}
-	gitDir, err := git.Working.Run("rev-parse", "--path-format=absolute", "--git-common-dir")
+	if r.url, r.id, err = syncfolderRemote(repo, r.name); err != nil {
+		return cachedRemote{}, nil, err
+	}
+	gitDir, err := repo.Run("rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return cachedRemote{}, nil, err
 	}
@@ -65,14 +63,14 @@ func (r cachedRemote) requireCache() error {
 }
 
 // onlySyncfolderRemote returns the checkout's one syncfolder remote.
-func onlySyncfolderRemote() (string, error) {
-	names, err := git.Working.Run("remote")
+func onlySyncfolderRemote(repo git.Repo) (string, error) {
+	names, err := repo.Run("remote")
 	if err != nil {
 		return "", err
 	}
 	var found []string
 	for _, name := range strings.Fields(names) {
-		if url, err := git.Working.Run("remote", "get-url", name); err == nil && strings.HasPrefix(url, "syncfolder::") {
+		if url, err := repo.Run("remote", "get-url", name); err == nil && strings.HasPrefix(url, "syncfolder::") {
 			found = append(found, name)
 		}
 	}

@@ -27,7 +27,7 @@ func Status(args []string) error {
 	if len(rest) > 0 {
 		return errors.New("usage: git-remote-syncfolder --status [{remote}]")
 	}
-	path, err := folderPath(strings.TrimPrefix(r.url, "syncfolder::"))
+	path, err := folderPath(r.base, strings.TrimPrefix(r.url, "syncfolder::"))
 	if err != nil {
 		return err
 	}
@@ -177,15 +177,15 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 
 // syncfolderRemote returns the URL and checkout ID of a syncfolder remote of
 // the checkout, or why it has none.
-func syncfolderRemote(remote string) (url, id string, err error) {
-	url, err = git.Working.Run("remote", "get-url", remote)
+func syncfolderRemote(repo git.Repo, remote string) (url, id string, err error) {
+	url, err = repo.Run("remote", "get-url", remote)
 	if err != nil {
 		return "", "", fmt.Errorf("remote %q is not a syncfolder remote", remote)
 	}
 	if !strings.HasPrefix(url, "syncfolder::") {
 		return "", "", fmt.Errorf("remote %q has URL %q, not a syncfolder:: URL", remote, url)
 	}
-	if id, err = git.Working.Run("config", "remote."+remote+".syncfolderid"); err != nil || id == "" {
+	if id, err = repo.Run("config", "remote."+remote+".syncfolderid"); err != nil || id == "" {
 		return "", "", fmt.Errorf("remote %q has no checkout ID; fetch or push from this checkout first", remote)
 	} else if !folder.ValidID(id) {
 		return "", "", fmt.Errorf("remote %q has an invalid checkout ID; fetch or push from this checkout to replace it", remote)
@@ -193,21 +193,23 @@ func syncfolderRemote(remote string) (url, id string, err error) {
 	return url, id, nil
 }
 
-// enterCheckout sets GIT_DIR as Git does and moves to the worktree root; a
-// bare repository keeps the current directory.
-func enterCheckout() error {
+// findCheckout finds the checkout as Git sets it up for a helper, without
+// changing the process: its repo, and the directory relative URLs resolve
+// against, which is the worktree root or, without a worktree, the cwd.
+func findCheckout() (git.Repo, string, error) {
 	gitDir, err := git.Working.Run("rev-parse", "--absolute-git-dir")
 	if err != nil {
 		// Git requires GIT_DIR to use a bare repository from inside it.
 		gitDir, err = git.Working.With("GIT_DIR=.").Run("rev-parse", "--absolute-git-dir")
 	}
 	if err != nil {
-		return fmt.Errorf("not in a Git checkout: %w", err)
+		return git.Repo{}, "", fmt.Errorf("not in a Git checkout: %w", err)
 	}
-	if top, err := git.Working.Run("rev-parse", "--show-toplevel"); err == nil {
-		if err := os.Chdir(top); err != nil {
-			return err
+	base, err := git.Working.Run("rev-parse", "--show-toplevel")
+	if err != nil {
+		if base, err = os.Getwd(); err != nil {
+			return git.Repo{}, "", err
 		}
 	}
-	return os.Setenv("GIT_DIR", gitDir)
+	return git.Working.With("GIT_DIR=" + gitDir), base, nil
 }

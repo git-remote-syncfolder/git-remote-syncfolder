@@ -985,35 +985,56 @@ func TestSanitize(t *testing.T) {
 	}
 }
 
-// TestEnterCheckoutKeepsBareSubdirCwd: Git keeps the cwd without a worktree, so
-// a helper in a bare repo's subdirectory must not move to the git dir.
-func TestEnterCheckoutKeepsBareSubdirCwd(t *testing.T) {
+// TestFindCheckout: the checkout is found as Git would set it up for a helper,
+// without changing the process: relative URLs resolve against the worktree
+// root, or the cwd without a worktree.
+func TestFindCheckout(t *testing.T) {
 	root := isolate(t)
+	work := filepath.Join(root, "work")
+	gitIn(t, root, "init", "-q", work)
 	bare := filepath.Join(root, "bare.git")
 	gitIn(t, root, "init", "-q", "--bare", bare)
-	sub := filepath.Join(bare, "sub")
-	if err := os.MkdirAll(sub, 0o777); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct{ name, cwd, gitDir, base string }{
+		{"worktree subdir", filepath.Join(work, "sub"), filepath.Join(work, ".git"), work},
+		{"bare subdir", filepath.Join(bare, "sub"), bare, filepath.Join(bare, "sub")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.MkdirAll(tc.cwd, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(tc.cwd)
+			// A worktree is found from the cwd alone; the bare case covers a set GIT_DIR.
+			t.Setenv("GIT_DIR", bare)
+			if tc.gitDir != bare {
+				os.Unsetenv("GIT_DIR")
+			}
+			env := os.Getenv("GIT_DIR")
+			repo, base, err := findCheckout()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := os.Getwd(); got != tc.cwd && !sameDir(t, got, tc.cwd) {
+				t.Errorf("cwd moved to %q", got)
+			}
+			if got := os.Getenv("GIT_DIR"); got != env {
+				t.Errorf("GIT_DIR changed to %q", got)
+			}
+			if !sameDir(t, base, tc.base) {
+				t.Errorf("base = %q, want %q", base, tc.base)
+			}
+			if got, err := repo.Run("rev-parse", "--absolute-git-dir"); err != nil || !sameDir(t, got, tc.gitDir) {
+				t.Errorf("git dir = %q, %v, want %q", got, err, tc.gitDir)
+			}
+		})
 	}
-	wantDir, err := filepath.EvalSymlinks(bare)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(sub)
-	t.Setenv("GIT_DIR", bare)
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := enterCheckout(); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.Getwd(); got != cwd {
-		t.Fatalf("cwd = %q, want unchanged %q", got, cwd)
-	}
-	if got := os.Getenv("GIT_DIR"); got != wantDir {
-		t.Fatalf("GIT_DIR = %q, want %q", got, wantDir)
-	}
+}
+
+// sameDir reports whether a and b name one directory, resolving symlinks.
+func sameDir(t *testing.T, a, b string) bool {
+	t.Helper()
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
 }
 
 func TestPushResultSanitizes(t *testing.T) {

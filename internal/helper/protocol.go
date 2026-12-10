@@ -76,7 +76,7 @@ func warn(format string, a ...any) {
 
 // newHelper prepares a session; a named remote gets a checkout ID on first use.
 func newHelper(remote, url string) (*helper, error) {
-	path, err := folderPath(url)
+	path, err := folderPath("", url)
 	if err != nil {
 		return nil, err
 	}
@@ -106,14 +106,18 @@ func newHelper(remote, url string) (*helper, error) {
 	return h, h.newID()
 }
 
-// folderPath expands a leading ~ and makes a syncfolder:: URL's path absolute.
-func folderPath(url string) (string, error) {
+// folderPath expands a leading ~ and makes a syncfolder:: URL's path absolute,
+// resolving a relative one against base, or the cwd if base is "".
+func folderPath(base, url string) (string, error) {
 	if rest, ok := strings.CutPrefix(url, "~"); ok && (rest == "" || rest[0] == '/') {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
 		}
 		url = home + rest
+	}
+	if !filepath.IsAbs(url) {
+		url = filepath.Join(base, url)
 	}
 	return filepath.Abs(url)
 }
