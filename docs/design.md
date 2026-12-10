@@ -15,6 +15,8 @@ objects/pack/                              shared objects
 {checkout ID}.git/                         one bare repo per checkout
 ```
 
+- The first push creates the folder.
+  An existing folder without a marker is rejected, even an empty one.
 - A checkout ID is 32 random hex characters.
   It is stored in the local `remote.{name}.syncfolderid` config.
 - Objects go into new pack files.
@@ -59,7 +61,7 @@ All checkouts compute the same view from the same logs.
    Each other one appears as `{ref}-{checkout ID}`, unless it holds the same value.
    `HEAD` gets no such name; it just shows the newest.
 
-"Newest" is the push date, not the commit date.
+"Newest" is the push date (by the pushing computer's clock), not the commit date.
 Ties go by checkout ID, then by push ID.
 
 ## Replacing
@@ -84,7 +86,7 @@ The helper does not re-implement Git's push rules; Git checks them itself.
 Before sending a push, Git compares it with the values the helper advertises.
 It rejects a non-fast-forward without force, a stale `--force-with-lease`, and a moved tag.
 For that, Git needs the advertised commits locally.
-Without them, Git passes the push on unchecked.
+Without them, Git rejects a normal push with "fetch first" and passes a forced one on unchecked.
 
 So before advertising, the helper copies the objects of all advertised refs into the local repo.
 It changes no ref, like a fetch that updates nothing.
