@@ -16,6 +16,7 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 // logsPrefix holds the cache's copy of each checkout's last complete log, by checkout ID.
@@ -343,11 +344,11 @@ func (c *cache) checkSelf(self, own string) (split bool, err error) {
 		_, err = c.Run("update-ref", "refs/syncfolder/self", own)
 		return false, err
 	default:
-		selfOID, err := eventlog.ParseOID(self, c.format)
+		selfOID, err := object.Parse(self, c.format)
 		if err != nil {
 			return false, err
 		}
-		ownOID, err := eventlog.ParseOID(own, c.format)
+		ownOID, err := object.Parse(own, c.format)
 		if err != nil {
 			return false, err
 		}

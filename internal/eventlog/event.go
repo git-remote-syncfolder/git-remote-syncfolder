@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 // RefName is a validated ref name: HEAD or a printable refs/... name outside
@@ -82,27 +84,6 @@ func checkRef(ref string) error {
 	return nil
 }
 
-// OID is a validated, full lowercase object ID. Its zero value is invalid.
-type OID struct{ id string }
-
-// ParseOID validates an object ID of format, or of either known format when
-// format is empty.
-func ParseOID(id, format string) (OID, error) {
-	n := len(id)
-	if n != 40 && n != 64 || format == "sha1" && n != 40 || format == "sha256" && n != 64 {
-		return OID{}, fmt.Errorf("invalid object ID %q", id)
-	}
-	for i := 0; i < n; i++ {
-		if c := id[i]; !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
-			return OID{}, fmt.Errorf("invalid object ID %q", id)
-		}
-	}
-	return OID{id}, nil
-}
-
-// String returns the object ID.
-func (o OID) String() string { return o.id }
-
 type valueKind uint8
 
 const (
@@ -116,7 +97,7 @@ const (
 // Its zero value is invalid.
 type Value struct {
 	kind valueKind
-	oid  OID
+	oid  object.ID
 	ref  RefName
 }
 
@@ -135,7 +116,7 @@ func ParseValue(v, format string) (Value, error) {
 		}
 		return Value{kind: valueSymref, ref: ref}, nil
 	default:
-		oid, err := ParseOID(v, format)
+		oid, err := object.Parse(v, format)
 		if err != nil {
 			return Value{}, err
 		}
@@ -149,7 +130,7 @@ func (v Value) String() string {
 	case valueDelete:
 		return "-"
 	case valueObject:
-		return v.oid.id
+		return v.oid.String()
 	case valueSymref:
 		return v.ref.name
 	}
@@ -163,7 +144,7 @@ func (v Value) IsDelete() bool { return v.kind == valueDelete }
 func (v Value) IsObject() bool { return v.kind == valueObject }
 
 // OID returns the object ID of an object value.
-func (v Value) OID() (OID, bool) { return v.oid, v.kind == valueObject }
+func (v Value) OID() (object.ID, bool) { return v.oid, v.kind == valueObject }
 
 // Ref returns the target of a symref value.
 func (v Value) Ref() (RefName, bool) { return v.ref, v.kind == valueSymref }

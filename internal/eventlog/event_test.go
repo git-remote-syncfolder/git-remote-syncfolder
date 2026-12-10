@@ -150,21 +150,3 @@ func TestParseReplaceRef(t *testing.T) {
 		t.Fatalf("replace event = %+v, %v", cs, err)
 	}
 }
-
-func TestParseOID(t *testing.T) {
-	a64 := strings.Repeat("a", 64)
-	for _, tc := range []struct{ v, format string }{
-		{o1, "sha1"}, {a64, "sha256"}, {o1, ""}, {a64, ""},
-	} {
-		if _, err := ParseOID(tc.v, tc.format); err != nil {
-			t.Errorf("ParseOID(%q, %q) = %v", tc.v, tc.format, err)
-		}
-	}
-	for _, tc := range []struct{ v, format string }{
-		{"deadbeef", "sha1"}, {a64, "sha1"}, {o1, "sha256"}, {strings.Repeat("A", 40), "sha1"},
-	} {
-		if _, err := ParseOID(tc.v, tc.format); err == nil {
-			t.Errorf("ParseOID(%q, %q) succeeded", tc.v, tc.format)
-		}
-	}
-}

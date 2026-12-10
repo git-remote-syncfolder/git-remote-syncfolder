@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 // Ancestry reports whether commit a is an ancestor of or equal to commit b,
@@ -12,8 +14,8 @@ import (
 // values whose peeled commit no other one contains, in one call; values
 // peeling to one commit stay together, so some value always stays.
 type Ancestry interface {
-	IsAncestor(a, b OID) bool
-	Independent(values []OID) []OID
+	IsAncestor(a, b object.ID) bool
+	Independent(values []object.ID) []object.ID
 }
 
 // Entry is one change in its event, the (event, ref) pair of the event log.
@@ -330,13 +332,13 @@ func renamedName(name RefName, id string) (RefName, error) {
 // liveEntries returns the candidates no other candidate strictly contains,
 // plus the rewrites, which are always live.
 func liveEntries(a Ancestry, cs []Entry) []Entry {
-	var values []OID
+	var values []object.ID
 	for _, c := range cs {
 		if oid, ok := c.Value.OID(); ok {
 			values = append(values, oid)
 		}
 	}
-	maximal := map[OID]bool{}
+	maximal := map[object.ID]bool{}
 	for _, id := range a.Independent(values) {
 		maximal[id] = true
 	}

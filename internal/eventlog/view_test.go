@@ -1,60 +1,94 @@
 package eventlog
 
 import (
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 // dag is a fake ancestry: commits with their parents, and tags peeled to commits.
 type dag struct {
-	parents map[OID][]OID
-	peel    map[OID][]OID
+	parents map[object.ID][]object.ID
+	peel    map[object.ID][]object.ID
 }
 
-func (d dag) IsAncestor(a, b OID) bool {
+func (d dag) IsAncestor(a, b object.ID) bool {
 	a, b = d.commit(a), d.commit(b)
-	if a == (OID{}) || b == (OID{}) {
+	if a == (object.ID{}) || b == (object.ID{}) {
 		return false
 	}
-	return a == b || slices.ContainsFunc(d.parents[b], func(p OID) bool { return d.IsAncestor(a, p) })
+	return a == b || slices.ContainsFunc(d.parents[b], func(p object.ID) bool { return d.IsAncestor(a, p) })
 }
 
-func (d dag) Independent(values []OID) []OID {
-	var res []OID
-	seen := map[OID]bool{}
+func (d dag) Independent(values []object.ID) []object.ID {
+	var res []object.ID
+	seen := map[object.ID]bool{}
 	for _, v := range values {
 		if seen[v] {
 			continue
 		}
 		seen[v] = true
-		if !slices.ContainsFunc(values, func(w OID) bool { return d.commit(v) != d.commit(w) && d.IsAncestor(v, w) }) {
+		if !slices.ContainsFunc(values, func(w object.ID) bool { return d.commit(v) != d.commit(w) && d.IsAncestor(v, w) }) {
 			res = append(res, v)
 		}
 	}
 	return res
 }
 
-func (d dag) commit(v OID) OID {
+func (d dag) commit(v object.ID) object.ID {
 	if c, ok := d.peel[v]; ok {
 		return c[0]
 	}
 	if _, ok := d.parents[v]; ok {
 		return v
 	}
-	return OID{}
+	return object.ID{}
 }
 
-// o and r build test values without parsing.
-func o(s string) OID        { return OID{id: s} }
+// o returns the object ID that stands for name in these tests: name itself
+// if it is one, else its bytes in hex padded with zeros; nameOf reverses it.
+func o(name string) object.ID {
+	if id, err := object.Parse(name, ""); err == nil {
+		return id
+	}
+	if len(name) > 20 || strings.ContainsRune(name, 0) {
+		panic("test object name too long or with NUL: " + name)
+	}
+	id, err := object.Parse((hex.EncodeToString([]byte(name)) + strings.Repeat("0", 40))[:40], "sha1")
+	if err != nil {
+		panic(err)
+	}
+	return id
+}
+
+// nameOf returns the name an object value stands for, or the value itself.
+func nameOf(v Value) string {
+	id, ok := v.OID()
+	if !ok {
+		return v.String()
+	}
+	s := id.String()
+	for strings.HasSuffix(s, "00") {
+		s = s[:len(s)-2]
+	}
+	if b, err := hex.DecodeString(s); err == nil && len(b) <= 20 && !strings.ContainsRune(string(b), 0) && o(string(b)) == id {
+		return string(b)
+	}
+	return id.String()
+}
+
+// r builds a test ref without parsing.
 func r(s string) RefName    { return RefName{name: s} }
 func obj(s string) Value    { return Value{kind: valueObject, oid: o(s)} }
 func symref(s string) Value { return Value{kind: valueSymref, ref: r(s)} }
-func testRefs(vals ...string) []OID {
-	ids := make([]OID, len(vals))
+func testRefs(vals ...string) []object.ID {
+	ids := make([]object.ID, len(vals))
 	for i, v := range vals {
 		ids[i] = o(v)
 	}
@@ -63,8 +97,8 @@ func testRefs(vals ...string) []OID {
 
 // graph: c1 ← c2 ← c3, c1 ← d2, c1 ← x2, m merges c2 and d2; tags t1..t3 on c1..c3; tr is a tree.
 var graph = dag{
-	parents: map[OID][]OID{o("c1"): nil, o("c2"): testRefs("c1"), o("c3"): testRefs("c2"), o("d2"): testRefs("c1"), o("x2"): testRefs("c1"), o("m"): testRefs("c2", "d2")},
-	peel:    map[OID][]OID{o("t1"): testRefs("c1"), o("t2"): testRefs("c2"), o("t3"): testRefs("c3")},
+	parents: map[object.ID][]object.ID{o("c1"): nil, o("c2"): testRefs("c1"), o("c3"): testRefs("c2"), o("d2"): testRefs("c1"), o("x2"): testRefs("c1"), o("m"): testRefs("c2", "d2")},
+	peel:    map[object.ID][]object.ID{o("t1"): testRefs("c1"), o("t2"): testRefs("c2"), o("t3"): testRefs("c3")},
 }
 
 // testChanges builds changes from compact event lines with short IDs.
@@ -116,10 +150,10 @@ func checkView(t *testing.T, v View, want map[string]string) {
 	t.Helper()
 	got := map[string]string{}
 	for ref, rv := range v.Refs {
-		got[ref.String()] = rv.live[0].Value.String()
+		got[ref.String()] = nameOf(rv.live[0].Value)
 	}
 	for name, e := range v.Names {
-		got[name.String()] = e.Value.String()
+		got[name.String()] = nameOf(e.Value)
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("view %v, want %v", got, want)
@@ -130,7 +164,7 @@ func checkRename(t *testing.T, v View, name, kept, shown, value string) {
 	t.Helper()
 	for _, r := range v.Renamed {
 		if r.Name.String() == name && r.Kept.String() == kept && r.Shown.String() == shown {
-			if got := v.Names[r.Shown].Value.String(); got != value {
+			if got := nameOf(v.Names[r.Shown].Value); got != value {
 				t.Fatalf("%s value = %s, want %s", shown, got, value)
 			}
 			return
@@ -318,7 +352,7 @@ func TestViewRenameExamples(t *testing.T) {
 				ev(t, "f1", "B", 2, tc.ref2+" updated to c2\n"),
 			}, graph)
 			checkRename(t, v, tc.ref1, tc.ref2, tc.shown, "c1")
-			if got := v.Values()[r(tc.shown)].String(); got != "c1" {
+			if got := nameOf(v.Values()[r(tc.shown)]); got != "c1" {
 				t.Fatalf("%s = %s, want c1", tc.shown, got)
 			}
 		})
@@ -349,7 +383,7 @@ func TestViewIgnoresObjectHEAD(t *testing.T) {
 		ev(t, "e0", "A", 1, "refs/heads/main updated to c1\n"),
 		ev(t, "e2", "A", 2, "HEAD updated to refs/heads/main\n"),
 	}, graph)
-	if got := v.Values()[Head].String(); got != "refs/heads/main" {
+	if got := nameOf(v.Values()[Head]); got != "refs/heads/main" {
 		t.Fatalf("Values HEAD = %q, want the symref", got)
 	}
 	// An object HEAD is absent, so a symref still shows.
@@ -358,7 +392,7 @@ func TestViewIgnoresObjectHEAD(t *testing.T) {
 		ev(t, "e1", "A", 3, "HEAD updated to c1\n"),
 		ev(t, "e2", "B", 2, "HEAD updated to refs/heads/main\n"),
 	}, graph)
-	if got := v.Values()[Head].String(); got != "refs/heads/main" {
+	if got := nameOf(v.Values()[Head]); got != "refs/heads/main" {
 		t.Fatalf("Values HEAD = %q, want the symref past the object", got)
 	}
 	if len(v.Ignored) != 0 {
@@ -372,10 +406,10 @@ func TestPushTargetsIncludeRenamedAndDropped(t *testing.T) {
 		ev(t, "e2", "B", 2, "refs/heads/feature/x updated to c2\n"),
 	}, graph)
 	targets := v.PushTargets()
-	if got := targets[r("refs/heads/feature")].String(); got != "c1" {
+	if got := nameOf(targets[r("refs/heads/feature")]); got != "c1" {
 		t.Fatalf("renamed original = %q, want c1", got)
 	}
-	if got := targets[r("refs/heads/feature/x")].String(); got != "c2" {
+	if got := nameOf(targets[r("refs/heads/feature/x")]); got != "c2" {
 		t.Fatalf("shown ref = %q, want c2", got)
 	}
 
@@ -384,10 +418,10 @@ func TestPushTargetsIncludeRenamedAndDropped(t *testing.T) {
 		ev(t, "e2", "B", 2, "refs/heads/feature/y updated to c2\n"),
 		ev(t, "e3", "C", 3, "refs/heads/Feature-A/x updated to c3\n"),
 	}, graph)
-	if got := v.PushTargets()[r("refs/heads/Feature/x")].String(); got != "c1" {
+	if got := nameOf(v.PushTargets()[r("refs/heads/Feature/x")]); got != "c1" {
 		t.Fatalf("dropped original = %q, want c1", got)
 	}
-	if got := v.Ref(r("refs/heads/Feature/x")).Live()[0].Value.String(); got != "c1" {
+	if got := nameOf(v.Ref(r("refs/heads/Feature/x")).Live()[0].Value); got != "c1" {
 		t.Fatalf("dropped view = %q, want c1", got)
 	}
 }
@@ -401,13 +435,13 @@ func TestPushTargetsKeepSpecificConflictValue(t *testing.T) {
 		ev(t, "e3", "C", 3, "refs/heads/main-B updated to c3\n"),
 	}, graph)
 	targets := v.PushTargets()
-	if got := targets[r("refs/heads/main")].String(); got != "c2" {
+	if got := nameOf(targets[r("refs/heads/main")]); got != "c2" {
 		t.Fatalf("main = %q, want c2", got)
 	}
-	if got := targets[r("refs/heads/main-B")].String(); got != "c3" {
+	if got := nameOf(targets[r("refs/heads/main-B")]); got != "c3" {
 		t.Fatalf("real main-B = %q, want c3", got)
 	}
-	if got := targets[r("refs/heads/main-B-B")].String(); got != "d2" {
+	if got := nameOf(targets[r("refs/heads/main-B-B")]); got != "d2" {
 		t.Fatalf("renamed conflict = %q, want d2", got)
 	}
 }

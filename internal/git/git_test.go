@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 func TestBareIgnoresReplaceRefs(t *testing.T) {
@@ -74,10 +74,10 @@ func TestIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := func(values ...string) []eventlog.OID {
-		var oids []eventlog.OID
+	ids := func(values ...string) []object.ID {
+		var oids []object.ID
 		for _, v := range values {
-			id, err := eventlog.ParseOID(v, "")
+			id, err := object.Parse(v, "")
 			if err != nil {
 				t.Fatal(err)
 			}

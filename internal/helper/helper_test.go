@@ -16,6 +16,7 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 func testRef(t *testing.T, ref string) eventlog.RefName {
@@ -534,10 +535,10 @@ func snapshot(t *testing.T, dir string) map[string]string {
 // noAncestry is an ancestry where nothing contains anything, so every entry is live.
 type noAncestry struct{}
 
-func (noAncestry) IsAncestor(a, b eventlog.OID) bool { return false }
+func (noAncestry) IsAncestor(a, b object.ID) bool { return false }
 
-func (noAncestry) Independent(values []eventlog.OID) []eventlog.OID {
-	var res []eventlog.OID
+func (noAncestry) Independent(values []object.ID) []object.ID {
+	var res []object.ID
 	for _, v := range values {
 		if !slices.Contains(res, v) {
 			res = append(res, v)

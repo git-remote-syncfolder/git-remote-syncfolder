@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 // Repo runs Git on one repo; dir, when set, is passed as --git-dir, and a nil
@@ -157,14 +157,14 @@ func parseVersion(out string) (version string, major, minor int, err error) {
 // Ancestry answers ancestry queries in a repo, memoized.
 type Ancestry struct {
 	r    Repo
-	memo map[[2]eventlog.OID]bool
+	memo map[[2]object.ID]bool
 }
 
-func NewAncestry(r Repo) Ancestry { return Ancestry{r, map[[2]eventlog.OID]bool{}} }
+func NewAncestry(r Repo) Ancestry { return Ancestry{r, map[[2]object.ID]bool{}} }
 
 // IsAncestor reports whether commit a is an ancestor of or equal to commit b, peeling tags.
-func (o Ancestry) IsAncestor(a, b eventlog.OID) bool {
-	k := [2]eventlog.OID{a, b}
+func (o Ancestry) IsAncestor(a, b object.ID) bool {
+	k := [2]object.ID{a, b}
 	r, ok := o.memo[k]
 	if !ok {
 		_, err := o.r.Run("merge-base", "--is-ancestor", a.String(), b.String())
@@ -176,9 +176,9 @@ func (o Ancestry) IsAncestor(a, b eventlog.OID) bool {
 
 // Independent returns the values not reachable from another value, peeling
 // tags; values that are not commits are independent, as IsAncestor reports.
-func (o Ancestry) Independent(values []eventlog.OID) []eventlog.OID {
-	unique := make([]eventlog.OID, 0, len(values))
-	seen := map[eventlog.OID]bool{}
+func (o Ancestry) Independent(values []object.ID) []object.ID {
+	unique := make([]object.ID, 0, len(values))
+	seen := map[object.ID]bool{}
 	for _, v := range values {
 		if !seen[v] {
 			seen[v] = true
@@ -200,7 +200,7 @@ func (o Ancestry) Independent(values []eventlog.OID) []eventlog.OID {
 		return unique
 	}
 	lines := strings.Split(out, "\n")
-	commits := map[eventlog.OID]string{}
+	commits := map[object.ID]string{}
 	seenCommit := map[string]bool{}
 	var commitIDs []string
 	for i, v := range unique {
@@ -227,7 +227,7 @@ func (o Ancestry) Independent(values []eventlog.OID) []eventlog.OID {
 			maximal[id] = true
 		}
 	}
-	var res []eventlog.OID
+	var res []object.ID
 	for _, v := range unique {
 		if id, ok := commits[v]; !ok || maximal[id] {
 			res = append(res, v)
