@@ -24,6 +24,7 @@ import (
 
 // helper serves one remote-helper session for a remote and its folder.
 type helper struct {
+	work   git.Repo // the working repo, as Git set it up for the session
 	f      folder.Folder
 	remote string
 	self   string // checkout ID; empty without a named remote
@@ -37,7 +38,7 @@ type helper struct {
 
 // Run serves one remote-helper session on stdin and stdout, as Git starts it.
 func Run(remote, url string) error {
-	h, err := newHelper(remote, url)
+	h, err := newHelper(git.Working, remote, url)
 	if err != nil {
 		return err
 	}
@@ -74,33 +75,34 @@ func warn(format string, a ...any) {
 	fmt.Fprintf(stderr, "git-remote-syncfolder: "+format+"\n", a...)
 }
 
-// newHelper prepares a session; a named remote gets a checkout ID on first use.
-func newHelper(remote, url string) (*helper, error) {
+// newHelper prepares a session on the working repo work; a named remote gets a
+// checkout ID on first use.
+func newHelper(work git.Repo, remote, url string) (*helper, error) {
 	path, err := folderPath("", url)
 	if err != nil {
 		return nil, err
 	}
-	h := &helper{f: folder.Folder(path), remote: remote}
+	h := &helper{work: work, f: folder.Folder(path), remote: remote}
 	if err := h.f.Usable(); err != nil {
 		return nil, err
 	}
-	if os.Getenv("GIT_DIR") == "" {
+	if work.Getenv("GIT_DIR") == "" {
 		return h, nil
 	}
-	if h.gitDir, err = git.Working.Run("rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
+	if h.gitDir, err = work.Run("rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
 		return nil, err
 	}
-	if _, err := git.Working.Run("config", "remote."+remote+".url"); err != nil {
+	if _, err := work.Run("config", "remote."+remote+".url"); err != nil {
 		return h, nil
 	}
-	if id, _ := git.Working.Run("config", "remote."+remote+".syncfolderid"); id != "" {
+	if id, _ := work.Run("config", "remote."+remote+".syncfolderid"); id != "" {
 		if folder.ValidID(id) {
 			h.self = id
 			return h, nil
 		}
 		warn("remote.%s has an invalid syncfolderid %q; assigning a new one", remote, id)
 	}
-	if _, err := git.Working.Run("config", "remote."+remote+".prune", "true"); err != nil {
+	if _, err := work.Run("config", "remote."+remote+".prune", "true"); err != nil {
 		return nil, err
 	}
 	return h, h.newID()
@@ -143,7 +145,7 @@ func randomID() (string, error) {
 // setID stores id as the checkout's ID.
 func (h *helper) setID(id string) error {
 	h.self = id
-	_, err := git.Working.Run("config", "remote."+h.remote+".syncfolderid", id)
+	_, err := h.work.Run("config", "remote."+h.remote+".syncfolderid", id)
 	return err
 }
 
@@ -194,7 +196,7 @@ func (h *helper) warnMissingFolder() error {
 // absolute path, or the git dir for a bare repository.
 func (h *helper) name() string {
 	dir := h.gitDir
-	if top, err := git.Working.Run("rev-parse", "--show-toplevel"); err == nil {
+	if top, err := h.work.Run("rev-parse", "--show-toplevel"); err == nil {
 		dir = top
 	}
 	host, _ := os.Hostname()
@@ -213,7 +215,7 @@ func checkoutName(host, dir string) string {
 func (h *helper) format() string {
 	f, _ := h.f.Format()
 	if f == "" && h.gitDir != "" {
-		f, _ = git.Working.Run("rev-parse", "--show-object-format")
+		f, _ = h.work.Run("rev-parse", "--show-object-format")
 	}
 	return f
 }

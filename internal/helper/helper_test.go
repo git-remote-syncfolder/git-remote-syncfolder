@@ -35,17 +35,8 @@ func testValue(t *testing.T, v string) eventlog.Value {
 	return value
 }
 
-// isolate gives the test its own Git config, where bare repos need an explicit --git-dir.
-func isolate(t *testing.T) string {
-	root := t.TempDir()
-	cfg := filepath.Join(root, "gitconfig")
-	os.WriteFile(cfg, []byte("[user]\nname = T\nemail = t@example.com\n[init]\ndefaultBranch = main\n[safe]\nbareRepository = explicit\n"), 0o666)
-	t.Setenv("HOME", root)
-	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_DIR", "")
-	return root
-}
+// isolate gives the test its own directory; TestMain isolates the Git config.
+func isolate(t *testing.T) string { return t.TempDir() }
 
 // gitIn runs git in dir with the user's config, failing the test on error.
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -80,11 +71,14 @@ func (c checkout) commit(msg string) string {
 
 func (c checkout) id() string { return gitIn(c.t, c.dir, "config", "remote.origin.syncfolderid") }
 
+// work is the checkout's repo as Git sets it up for a helper, with the process
+// environment at the time of the call.
+func (c checkout) work() git.Repo { return git.Working.With("GIT_DIR=" + filepath.Join(c.dir, ".git")) }
+
 // session starts a helper session as Git would for this checkout.
 func (c checkout) session() *helper {
 	c.t.Helper()
-	c.t.Setenv("GIT_DIR", filepath.Join(c.dir, ".git"))
-	h, err := newHelper("origin", c.folder)
+	h, err := newHelper(c.work(), "origin", c.folder)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -157,6 +151,7 @@ func expectRefs(t *testing.T, got map[string]string, want map[string]string) {
 }
 
 func TestPushThenListFromAnotherCheckout(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			root := isolate(t)
@@ -199,6 +194,7 @@ func TestPushThenListFromAnotherCheckout(t *testing.T) {
 }
 
 func TestConcurrentPushesConflict(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
@@ -207,7 +203,6 @@ func TestConcurrentPushesConflict(t *testing.T) {
 	hb := b.session()
 	listForPush(t, hb)
 	a.mustPush(branch("main"))
-	t.Setenv("GIT_DIR", filepath.Join(b.dir, ".git"))
 	if err := hb.apply([]pushSpec{branch("main")}); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +230,7 @@ func TestConcurrentPushesConflict(t *testing.T) {
 }
 
 func TestPresenceCheckKeepsEarlierState(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := folder.Folder(filepath.Join(root, "folder"))
 	a, b := newCheckout(t, filepath.Join(root, "a"), string(f)), newCheckout(t, filepath.Join(root, "b"), string(f))
@@ -261,6 +257,7 @@ func TestPresenceCheckKeepsEarlierState(t *testing.T) {
 }
 
 func TestDryRunWritesNothing(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	a := newCheckout(t, filepath.Join(root, "a"), filepath.Join(root, "folder"))
 	a.commit("x")
@@ -277,6 +274,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 }
 
 func TestPushRefusals(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a := newCheckout(t, filepath.Join(root, "a"), f)
@@ -293,8 +291,7 @@ func TestPushRefusals(t *testing.T) {
 	if err := c.push(branch("main")); err == nil || !strings.Contains(err.Error(), "sha1") {
 		t.Fatalf("push with another object format: %v", err)
 	}
-	t.Setenv("GIT_DIR", "")
-	h, _ := newHelper("syncfolder::"+f, f)
+	h, _ := newHelper(git.Working, "syncfolder::"+f, f)
 	defer h.close()
 	list(t, h)
 	if err := h.apply([]pushSpec{branch("main")}); err == nil {
@@ -303,6 +300,7 @@ func TestPushRefusals(t *testing.T) {
 }
 
 func TestCopiedCheckoutTakesNewID(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
 	a := newCheckout(t, filepath.Join(root, "a"), string(f1))
@@ -347,6 +345,7 @@ func TestCopiedCheckoutTakesNewID(t *testing.T) {
 // TestCopiedCheckoutLostDeleteFreesName: a lost delete pushed again by a
 // copied checkout frees the name for the push that carries it.
 func TestCopiedCheckoutLostDeleteFreesName(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
 	a := newCheckout(t, filepath.Join(root, "a"), string(f1))
@@ -379,6 +378,7 @@ func TestCopiedCheckoutLostDeleteFreesName(t *testing.T) {
 // TestConflictDeleteKeepsShownClash: deleting a conflict name does not free
 // the shown ref's name for a clashing push.
 func TestConflictDeleteKeepsShownClash(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
@@ -386,15 +386,9 @@ func TestConflictDeleteKeepsShownClash(t *testing.T) {
 	b.commit("y")
 
 	// b's session lists before a pushes, so b's push is concurrent.
-	t.Setenv("GIT_DIR", filepath.Join(b.dir, ".git"))
-	hb, err := newHelper("origin", f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	hb := b.session()
 	listForPush(t, hb)
-	t.Setenv("GIT_DIR", filepath.Join(a.dir, ".git"))
 	a.mustPush(branch("main"))
-	t.Setenv("GIT_DIR", filepath.Join(b.dir, ".git"))
 	if err := hb.apply([]pushSpec{branch("main")}); err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +405,7 @@ func TestConflictDeleteKeepsShownClash(t *testing.T) {
 		t.Fatalf("no conflict name: %v", before)
 	}
 	time.Sleep(1100 * time.Millisecond)
-	err = a.push(pushSpec{"", loser}, pushSpec{"refs/heads/main", "refs/heads/main/x"})
+	err := a.push(pushSpec{"", loser}, pushSpec{"refs/heads/main", "refs/heads/main/x"})
 	if err == nil || !strings.Contains(err.Error(), "'refs/heads/main' exists") {
 		t.Fatalf("push hiding main: err = %v, refs = %v", err, a.list())
 	}
@@ -445,6 +439,7 @@ func copyTree(t *testing.T, src, dst string) {
 }
 
 func TestRejectedRefRejectsWholePush(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a := newCheckout(t, filepath.Join(root, "a"), f)
@@ -502,6 +497,7 @@ func TestPushSkipsUnwritablePlainRef(t *testing.T) {
 }
 
 func TestStaleLocksDoNotBlockPush(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := folder.Folder(filepath.Join(root, "folder"))
 	a := newCheckout(t, filepath.Join(root, "a"), string(f))
@@ -587,6 +583,7 @@ func TestEventNameRoundTrip(t *testing.T) {
 }
 
 func TestCheckoutNameWithoutHost(t *testing.T) {
+	t.Parallel()
 	if got := checkoutName("", "/Users/m/wt"); got != "/Users/m/wt" {
 		t.Errorf("name without host = %q", got)
 	}
@@ -596,6 +593,7 @@ func TestCheckoutNameWithoutHost(t *testing.T) {
 }
 
 func TestOpenCacheRecoversBrokenRefs(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	dir := filepath.Join(root, "cache")
 	gitIn(t, root, "init", "-q", "--bare", dir)
@@ -653,6 +651,7 @@ func TestCacheWriteSkipsUnwritableRef(t *testing.T) {
 }
 
 func TestOpenCacheResetsRejectedRef(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	dir := filepath.Join(root, "cache")
 	gitIn(t, root, "init", "-q", "--bare", dir)
@@ -683,6 +682,7 @@ func TestOpenCacheResetsRejectedRef(t *testing.T) {
 }
 
 func TestInvalidCheckoutIDIsReplaced(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a := newCheckout(t, filepath.Join(root, "a"), f)
@@ -700,6 +700,7 @@ func TestInvalidCheckoutIDIsReplaced(t *testing.T) {
 }
 
 func TestRefsHideReservedNamespace(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	for i, reserved := range []string{"refs/syncfolder", "refs/SyncFolder"} {
 		repo := filepath.Join(root, fmt.Sprintf("repo%d", i))
@@ -734,6 +735,7 @@ func TestRefsHideReservedNamespace(t *testing.T) {
 }
 
 func TestLogRejectsInvalidEvents(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	repo := filepath.Join(root, "repo")
 	gitIn(t, root, "init", "-q", "--bare", repo)
@@ -808,6 +810,7 @@ func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
 // TestPrintStatus: every shown ref says who pushed it, and each one that is not
 // a plain push says why it exists; hidden refs say why they are hidden.
 func TestPrintStatus(t *testing.T) {
+	t.Parallel()
 	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	ch := func(ref, value string) eventlog.Change {
@@ -849,6 +852,7 @@ func TestPrintStatus(t *testing.T) {
 // TestPrintStatusDropped: a ref that clashes even when renamed is listed as not
 // shown.
 func TestPrintStatusDropped(t *testing.T) {
+	t.Parallel()
 	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	ch := func(ref, value string) []eventlog.Change {
@@ -874,6 +878,7 @@ func TestPrintStatusDropped(t *testing.T) {
 // TestPrintStatusRenamedWinner: a conflict name of a renamed winner points at
 // the shown name, since the renamed one accepts no merge.
 func TestPrintStatusRenamedWinner(t *testing.T) {
+	t.Parallel()
 	idA, idB, idC := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
 	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	ch := func(ref, value string) []eventlog.Change {
@@ -898,6 +903,7 @@ func TestPrintStatusRenamedWinner(t *testing.T) {
 }
 
 func TestCombineManyEventsIsFast(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	repo := filepath.Join(root, "repo")
 	gitIn(t, root, "init", "-q", "--bare", repo)
@@ -935,6 +941,7 @@ func TestCombineManyEventsIsFast(t *testing.T) {
 }
 
 func TestCombineHeadSymrefsHaveNoAncestry(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	repo := filepath.Join(root, "repo")
 	gitIn(t, root, "init", "-q", "--bare", repo)
@@ -973,6 +980,7 @@ func TestCombineHeadSymrefsHaveNoAncestry(t *testing.T) {
 }
 
 func TestSanitize(t *testing.T) {
+	t.Parallel()
 	in := "a\x1b[31mb\x07c\nd\re\tf ü\u202e\u2028\u2029"
 	got := Sanitize(in)
 	for _, bad := range []string{"\x1b", "\x07", "\n", "\r", "\t", "\u202e", "\u2028", "\u2029"} {
@@ -1038,6 +1046,7 @@ func sameDir(t *testing.T, a, b string) bool {
 }
 
 func TestPushResultSanitizes(t *testing.T) {
+	t.Parallel()
 	var b strings.Builder
 	writePushResult(&b, "refs/heads/x\x1b[2J", fmt.Errorf("bad \x1b[2J name"))
 	if strings.ContainsRune(b.String(), '\x1b') {
@@ -1210,6 +1219,7 @@ func TestDivergedQuiet(t *testing.T) {
 }
 
 func TestOneLevelRefRejected(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a := newCheckout(t, filepath.Join(root, "a"), f)
@@ -1223,6 +1233,7 @@ func TestOneLevelRefRejected(t *testing.T) {
 }
 
 func TestSetHeadSkipsConflictNames(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	repo := filepath.Join(root, "repo")
 	gitIn(t, root, "init", "-q", "--bare", repo)
@@ -1266,6 +1277,7 @@ func TestSetHeadSkipsConflictNames(t *testing.T) {
 // TestClashStatus: a pushed name must be shown as itself and must not hide a
 // clashing shown name, unless the push deletes that name.
 func TestClashStatus(t *testing.T) {
+	t.Parallel()
 	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	set := func(ref, value string, replaces ...string) eventlog.Change {
 		return eventlog.Change{Ref: testRef(t, ref), Value: testValue(t, value), Replaces: replaces}
@@ -1320,6 +1332,7 @@ func TestClashStatus(t *testing.T) {
 }
 
 func TestClashes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		a, b string
 		want bool
@@ -1340,6 +1353,7 @@ func TestClashes(t *testing.T) {
 }
 
 func TestPickHead(t *testing.T) {
+	t.Parallel()
 	feature := testRef(t, "refs/heads/feature")
 	zeta := testRef(t, "refs/heads/zeta")
 	alpha := testRef(t, "refs/heads/alpha")
@@ -1369,6 +1383,7 @@ func TestPickHead(t *testing.T) {
 }
 
 func TestOptionVerbosity(t *testing.T) {
+	t.Parallel()
 	h := &helper{}
 	if got := h.option("verbosity 0"); got != "ok" || !h.quiet {
 		t.Fatalf("option verbosity 0 = %q, quiet = %v", got, h.quiet)
@@ -1382,6 +1397,7 @@ func TestOptionVerbosity(t *testing.T) {
 }
 
 func TestOptionForceIfIncludes(t *testing.T) {
+	t.Parallel()
 	h := &helper{}
 	if got := h.option("force-if-includes true"); got != "ok" {
 		t.Fatalf("option force-if-includes = %q, want ok", got)
@@ -1390,6 +1406,7 @@ func TestOptionForceIfIncludes(t *testing.T) {
 
 // TestListForPushOmitsHEAD: push advertising is stable and excludes HEAD.
 func TestListForPushOmitsHEAD(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a := newCheckout(t, filepath.Join(root, "a"), f)
@@ -1413,6 +1430,7 @@ func TestListForPushOmitsHEAD(t *testing.T) {
 // TestListForPushImportsObjects: advertised objects are copied into the
 // working repo so Git's own push checks can use them.
 func TestListForPushImportsObjects(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := filepath.Join(root, "folder")
 	a := newCheckout(t, filepath.Join(root, "a"), f)

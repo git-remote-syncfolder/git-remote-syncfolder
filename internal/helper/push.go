@@ -90,7 +90,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	if h.self == "" {
 		return errors.New("pushing needs a named remote")
 	}
-	format, err := git.Working.Run("rev-parse", "--show-object-format")
+	format, err := h.work.Run("rev-parse", "--show-object-format")
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	} else if f != "" && f != format {
 		return fmt.Errorf("the folder holds %s objects, this repository %s", f, format)
 	}
-	objects, err := git.Working.Run("rev-parse", "--path-format=absolute", "--git-path", "objects")
+	objects, err := h.work.Run("rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func (h *helper) apply(specs []pushSpec) error {
 		return err
 	}
 	if _, hasHead := v.Values()[eventlog.Head]; !hasHead {
-		head, _ := git.Working.Run("symbolic-ref", "-q", "HEAD")
+		head, _ := h.work.Run("symbolic-ref", "-q", "HEAD")
 		if value, ok := firstPushHead(head, v, changes, specs, format); ok {
 			// Like any pushed ref, it replaces the entries it has seen.
 			ch := change(changes, eventlog.Head)
@@ -215,7 +215,7 @@ func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ance
 		}
 		ch := change(changes, dst)
 		if s.src != "" {
-			raw, err := git.Working.Run("rev-parse", "--verify", s.src)
+			raw, err := h.work.Run("rev-parse", "--verify", s.src)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -223,7 +223,7 @@ func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ance
 				return nil, nil, nil, err
 			}
 			if oid, ok := ch.Value.OID(); ok && dst.IsBranch() {
-				typ, err := git.Working.Run("cat-file", "-t", oid.String())
+				typ, err := h.work.Run("cat-file", "-t", oid.String())
 				if err != nil {
 					return nil, nil, nil, err
 				}

@@ -124,3 +124,19 @@ func TestParseVersion(t *testing.T) {
 		})
 	}
 }
+
+// TestRepoGetenv: a repo reads its own environment, the last value winning,
+// or the process environment without one.
+func TestRepoGetenv(t *testing.T) {
+	t.Setenv("GIT_REPO_GETENV_TEST", "process")
+	if got := Working.Getenv("GIT_REPO_GETENV_TEST"); got != "process" {
+		t.Errorf("Working = %q, want process", got)
+	}
+	r := Working.With("GIT_REPO_GETENV_TEST=a", "GIT_REPO_GETENV_TEST=b")
+	if got := r.Getenv("GIT_REPO_GETENV_TEST"); got != "b" {
+		t.Errorf("With = %q, want b", got)
+	}
+	if got := Bare(t.TempDir()).Getenv("GIT_DIR"); got != "" {
+		t.Errorf("Bare GIT_DIR = %q, want none", got)
+	}
+}

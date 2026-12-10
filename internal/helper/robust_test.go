@@ -100,6 +100,7 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 // checkout's earlier HEAD entries like any pushed ref, so a same-second tie
 // cannot let the old HEAD win.
 func TestFirstPushHeadReplacesOwnHead(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	a := newCheckout(t, filepath.Join(root, "a"), filepath.Join(root, "folder"))
 	a.commit("x")
@@ -138,6 +139,7 @@ func TestFirstPushHeadReplacesOwnHead(t *testing.T) {
 // TestRobustStaleTmpRefCleanedUp: a tmp ref left by a killed fetch is gone
 // after the next refresh.
 func TestRobustStaleTmpRefCleanedUp(t *testing.T) {
+	t.Parallel()
 	root := isolate(t)
 	f := folder.Folder(filepath.Join(root, "folder"))
 	a := newCheckout(t, filepath.Join(root, "a"), string(f))
@@ -163,6 +165,7 @@ func TestRobustStaleTmpRefCleanedUp(t *testing.T) {
 // re-push, but stores it only once the push is recorded, so a failed push keeps
 // the old ID and the retry detects the split again.
 func TestRobustFailedSplitPushKeepsID(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("permission checks do not apply to root")
 	}

@@ -74,6 +74,20 @@ func (r Repo) Pipe(stdin string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
+// Getenv returns r's environment variable name, as its commands see it.
+func (r Repo) Getenv(name string) string {
+	if r.env == nil {
+		return os.Getenv(name)
+	}
+	value := ""
+	for _, kv := range r.env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == name {
+			value = v
+		}
+	}
+	return value
+}
+
 // With returns r with extra environment variables; a repo without an explicit
 // env inherits the process environment, so start from it.
 func (r Repo) With(extra ...string) Repo {

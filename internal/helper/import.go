@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
 // importObjects copies the objects reachable from oids that the working repo
@@ -20,7 +18,7 @@ func (h *helper) importObjects(oids []string) error {
 		return nil
 	}
 	// A push across object formats is rejected by apply; importing would corrupt.
-	working, err := git.Working.Run("rev-parse", "--show-object-format")
+	working, err := h.work.Run("rev-parse", "--show-object-format")
 	if err != nil {
 		return err
 	}
@@ -31,7 +29,7 @@ func (h *helper) importObjects(oids []string) error {
 	if err != nil {
 		return err
 	}
-	base := git.Working.With("GIT_ALTERNATE_OBJECT_DIRECTORIES="+strings.Join(dirs, string(os.PathListSeparator)),
+	base := h.work.With("GIT_ALTERNATE_OBJECT_DIRECTORIES="+strings.Join(dirs, string(os.PathListSeparator)),
 		"GIT_NO_LAZY_FETCH=1")
 
 	args := append([]string{"rev-list", "--objects", "--no-object-names"}, oids...)
@@ -83,7 +81,7 @@ func (h *helper) importObjects(oids []string) error {
 // alternates, the cache, and the folder's store when it exists.
 func (h *helper) importAlternates() ([]string, error) {
 	var dirs []string
-	if inherited := os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES"); inherited != "" {
+	if inherited := h.work.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES"); inherited != "" {
 		for _, dir := range filepath.SplitList(inherited) {
 			if dir != "" {
 				dirs = append(dirs, dir)
