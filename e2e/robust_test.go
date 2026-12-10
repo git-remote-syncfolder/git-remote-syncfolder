@@ -15,8 +15,7 @@ import (
 
 // TestRobustMissingObjectsKeepRemoteBranches: a fetch whose folder has not
 // delivered the shared objects yet keeps the remote-tracking branches and fails
-// early with one message per affected ref; a value with missing objects must not
-// read as a non-commit.
+// early with one message per affected ref.
 func TestRobustMissingObjectsKeepRemoteBranches(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

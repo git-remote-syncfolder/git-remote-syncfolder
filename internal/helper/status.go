@@ -71,10 +71,7 @@ func readView(dir string) (eventlog.View, error) {
 	if err != nil {
 		return eventlog.View{}, err
 	}
-	v, err := c.combine(logs)
-	if err != nil {
-		return eventlog.View{}, err
-	}
+	v := c.combine(logs)
 	missing, err := c.missing(v)
 	for _, line := range missing {
 		warn("%s", line)

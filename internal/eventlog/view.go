@@ -10,12 +10,10 @@ import (
 // Ancestry reports whether commit a is an ancestor of or equal to commit b,
 // peeling tags; it is false for any other object. Independent returns the
 // values whose peeled commit no other one contains, in one call; values
-// peeling to one commit stay together, so some value always stays. Commits
-// reports which values are raw commits, as a server requires for a branch.
+// peeling to one commit stay together, so some value always stays.
 type Ancestry interface {
 	IsAncestor(a, b OID) bool
 	Independent(values []OID) []OID
-	Commits(ids []OID) (map[OID]bool, error)
 }
 
 // Entry is one change in its event, the (event, ref) pair of the event log.
@@ -113,17 +111,9 @@ type candidate struct {
 }
 
 // impossible reports why c is a value a server could not hold, or "".
-func impossible(c Change, commits map[OID]bool) string {
-	if c.Ref.IsHEAD() {
-		if _, symref := c.Value.Ref(); !symref {
-			return "HEAD holds an object, not a branch"
-		}
-		return ""
-	}
-	if c.Ref.IsBranch() {
-		if oid, ok := c.Value.OID(); ok && !commits[oid] {
-			return "it holds a non-commit, which a server would reject"
-		}
+func impossible(c Change) string {
+	if _, symref := c.Value.Ref(); c.Ref.IsHEAD() && !symref {
+		return "HEAD holds an object, not a branch"
 	}
 	return ""
 }
@@ -132,27 +122,15 @@ func impossible(c Change, commits map[OID]bool) string {
 // of the event set, so neither event order nor change order matters. The
 // newest live entry wins, ties broken by checkout ID then event ID, which are
 // assumed unique.
-func Combine(events []Event, a Ancestry) (View, error) {
+func Combine(events []Event, a Ancestry) View {
 	type key struct{ event, ref string }
 	replaced := map[key]bool{}
-	var branchOIDs []OID
-	seenOID := map[OID]bool{}
 	for _, ev := range events {
 		for _, c := range ev.Changes {
 			for _, id := range c.Replaces {
 				replaced[key{id, c.Ref.name}] = true
 			}
-			if c.Ref.IsBranch() {
-				if oid, ok := c.Value.OID(); ok && !seenOID[oid] {
-					seenOID[oid] = true
-					branchOIDs = append(branchOIDs, oid)
-				}
-			}
 		}
-	}
-	commits, err := a.Commits(branchOIDs)
-	if err != nil {
-		return View{}, err
 	}
 
 	groups := map[string][]Entry{}
@@ -163,7 +141,7 @@ func Combine(events []Event, a Ancestry) (View, error) {
 			if c.Value.IsDelete() || replaced[key{events[i].ID, c.Ref.name}] {
 				continue
 			}
-			if reason := impossible(c, commits); reason != "" {
+			if reason := impossible(c); reason != "" {
 				if _, ok := ignored[c.Ref]; !ok {
 					ignored[c.Ref] = reason
 				}
@@ -205,7 +183,7 @@ func Combine(events []Event, a Ancestry) (View, error) {
 		v.Ignored = append(v.Ignored, Ignored{ref, reason})
 	}
 	slices.SortFunc(v.Ignored, func(x, y Ignored) int { return strings.Compare(x.Ref.name, y.Ref.name) })
-	return v, nil
+	return v
 }
 
 // settle keeps each name unless it clashes, renames it once, and drops it if

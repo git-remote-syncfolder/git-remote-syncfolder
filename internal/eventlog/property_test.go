@@ -105,9 +105,9 @@ func TestCombineIsPureOverEventSet(t *testing.T) {
 	for seed := range uint64(40) {
 		rng := rand.New(rand.NewPCG(seed, seed))
 		events := randomEvents(rng, 1+rng.IntN(6))
-		want := canonView(combine(t, events, graph))
+		want := canonView(Combine(events, graph))
 		for range 3 {
-			got := canonView(combine(t, shuffled(rng, events), graph))
+			got := canonView(Combine(shuffled(rng, events), graph))
 			if got != want {
 				t.Fatalf("seed %d: shuffled view differs\nwant:\n%s\ngot:\n%s", seed, want, got)
 			}
@@ -121,7 +121,7 @@ func TestViewPartitionInvariant(t *testing.T) {
 	var renames, drops int
 	for seed := range uint64(40) {
 		rng := rand.New(rand.NewPCG(seed, seed))
-		v := combine(t, randomEvents(rng, 1+rng.IntN(6)), graph)
+		v := Combine(randomEvents(rng, 1+rng.IntN(6)), graph)
 		renames += len(v.Renamed)
 		drops += len(v.Dropped)
 
@@ -191,7 +191,7 @@ func TestClashesSymmetryAndReflexive(t *testing.T) {
 // TestCombineSamePeeledCommitKeepsAllLive: a tag and the commit it peels to
 // both stay live, as the real Ancestry's Independent keeps them.
 func TestCombineSamePeeledCommitKeepsAllLive(t *testing.T) {
-	v := combine(t, []Event{
+	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/b updated to t1\n"),
 		ev(t, "e2", "B", 2, "refs/heads/b updated to c1\n"),
 	}, graph)

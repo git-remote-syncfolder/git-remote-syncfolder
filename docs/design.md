@@ -126,8 +126,7 @@ It holds the last complete log of each checkout and the combined view.
 Git fetches from it, not from the folder.
 If a ref can't be stored there, only that ref is skipped, with a warning.
 
-Values a server could not hold are ignored, with a warning: an object in `HEAD`, or a non-commit on a branch.
-Older versions could record them.
+An object in `HEAD`, which a server could not hold, is ignored with a warning.
 Without a usable `HEAD`, the cache points it at `main`, or else at the first branch by name.
 
 ## Copied checkouts

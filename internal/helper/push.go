@@ -104,7 +104,7 @@ func (h *helper) apply(specs []pushSpec) error {
 		return err
 	}
 	c := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects)
-	anc, v := newPresence(c), h.st.view
+	anc, v := git.NewAncestry(c), h.st.view
 	advertised := v.Values()
 	head, _ := git.Working.Run("symbolic-ref", "-q", "HEAD")
 	changes := map[eventlog.RefName]*eventlog.Change{}
@@ -213,10 +213,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	// checkout's own entries.
 	pending := ev
 	pending.ID = "pending"
-	post, err := eventlog.Combine(append(slices.Clip(h.st.events), pending), anc)
-	if err != nil {
-		return err
-	}
+	post := eventlog.Combine(append(slices.Clip(h.st.events), pending), anc)
 	// A delete change frees its ref only if nothing of it stays live; deleting
 	// a conflict name is a delete change on the shown ref too.
 	for _, ch := range ev.Changes {
@@ -368,10 +365,7 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, anc
 	if ev.ID, err = g.Pipe(eventlog.Format(ev.Changes), args...); err != nil {
 		return err
 	}
-	post, err := eventlog.Combine(append(slices.Clip(h.st.events), ev), anc)
-	if err != nil {
-		return err
-	}
+	post := eventlog.Combine(append(slices.Clip(h.st.events), ev), anc)
 	want := post.Values()
 	for name := range post.Names {
 		delete(want, name)

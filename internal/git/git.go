@@ -142,14 +142,11 @@ func parseVersion(out string) (version string, major, minor int, err error) {
 
 // Ancestry answers ancestry queries in a repo, memoized.
 type Ancestry struct {
-	r       Repo
-	memo    map[[2]eventlog.OID]bool
-	commits map[eventlog.OID]bool
+	r    Repo
+	memo map[[2]eventlog.OID]bool
 }
 
-func NewAncestry(r Repo) Ancestry {
-	return Ancestry{r, map[[2]eventlog.OID]bool{}, map[eventlog.OID]bool{}}
-}
+func NewAncestry(r Repo) Ancestry { return Ancestry{r, map[[2]eventlog.OID]bool{}} }
 
 // IsAncestor reports whether commit a is an ancestor of or equal to commit b, peeling tags.
 func (o Ancestry) IsAncestor(a, b eventlog.OID) bool {
@@ -161,49 +158,6 @@ func (o Ancestry) IsAncestor(a, b eventlog.OID) bool {
 		o.memo[k] = r
 	}
 	return r
-}
-
-// Commits reports which ids are raw commits, querying the unseen ones in one
-// cat-file call.
-func (o Ancestry) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
-	res := make(map[eventlog.OID]bool, len(ids))
-	var miss []eventlog.OID
-	for _, id := range ids {
-		if ok, seen := o.commits[id]; seen {
-			res[id] = ok
-		} else {
-			miss = append(miss, id)
-		}
-	}
-	if len(miss) == 0 {
-		return res, nil
-	}
-	var in strings.Builder
-	for _, id := range miss {
-		in.WriteString(id.String() + "\n")
-	}
-	out, err := o.r.Pipe(in.String(), "cat-file", "--batch-check=%(objectname) %(objecttype)")
-	if err != nil {
-		return nil, err
-	}
-	for line := range strings.Lines(out) {
-		f := strings.Fields(line)
-		if len(f) != 2 {
-			continue
-		}
-		id, err := eventlog.ParseOID(f[0], "")
-		if err != nil {
-			continue
-		}
-		o.commits[id] = f[1] == "commit"
-	}
-	for _, id := range miss {
-		if _, seen := o.commits[id]; !seen {
-			o.commits[id] = false
-		}
-		res[id] = o.commits[id]
-	}
-	return res, nil
 }
 
 // Independent returns the values not reachable from another value, peeling

@@ -54,10 +54,6 @@ func openCache(dir string, f folder.Folder, self, format string) (*cache, error)
 	own, err := c.Run("rev-parse", "--show-object-format")
 	if err == nil && (format == "" || own == format) {
 		if _, err := refs(c.Repo); err == nil {
-			if err := c.migrate(); err != nil {
-				l.Close()
-				return nil, err
-			}
 			return c, nil
 		}
 	}
@@ -66,29 +62,6 @@ func openCache(dir string, f folder.Folder, self, format string) (*cache, error)
 		return nil, err
 	}
 	return c, nil
-}
-
-// migrate moves the logs of an older version from refs/syncfolder/peers/;
-// a log already under logsPrefix wins.
-func (c *cache) migrate() error {
-	out, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/syncfolder/peers/")
-	if err != nil || out == "" {
-		return err
-	}
-	current, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3)", logsPrefix)
-	if err != nil {
-		return err
-	}
-	var cmds strings.Builder
-	for line := range strings.Lines(out) {
-		id, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if !slices.Contains(strings.Fields(current), id) {
-			fmt.Fprintf(&cmds, "create %s%s %s\n", logsPrefix, id, tip)
-		}
-		fmt.Fprintf(&cmds, "delete refs/syncfolder/peers/%s %s\n", id, tip)
-	}
-	_, err = c.Pipe(cmds.String(), "update-ref", "--stdin")
-	return err
 }
 
 // reset empties the cache and re-inits it in the given object format.
@@ -198,9 +171,7 @@ func (c *cache) refresh() (*state, error) {
 	for _, evs := range logs {
 		st.events = append(st.events, evs...)
 	}
-	if st.view, err = c.combine(logs); err != nil {
-		return nil, err
-	}
+	st.view = c.combine(logs)
 	if err := c.writeView(st.view); err != nil {
 		return nil, err
 	}
@@ -236,62 +207,13 @@ func (c *cache) cachedLogs() (map[string][]eventlog.Event, map[string]string, er
 	return logs, tips, nil
 }
 
-// combine computes the view of the logs; values the folder has not delivered
-// yet keep their ref instead of reading as non-commits.
-func (c *cache) combine(logs map[string][]eventlog.Event) (eventlog.View, error) {
+// combine computes the view of the logs.
+func (c *cache) combine(logs map[string][]eventlog.Event) eventlog.View {
 	var events []eventlog.Event
 	for _, evs := range logs {
 		events = append(events, evs...)
 	}
-	return eventlog.Combine(events, newPresence(c.Repo))
-}
-
-// presence is ancestry over r that reports a value whose object is absent as a
-// commit: a log may arrive before its objects, and a missing object must not
-// hide the ref that names it.
-type presence struct {
-	eventlog.Ancestry
-	r git.Repo
-}
-
-// newPresence returns ancestry over r that keeps values with missing objects.
-func newPresence(r git.Repo) presence { return presence{git.NewAncestry(r), r} }
-
-// Commits reports absent objects as commits.
-func (p presence) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
-	commits, err := p.Ancestry.Commits(ids)
-	if err != nil {
-		return nil, err
-	}
-	var absent []eventlog.OID
-	for _, id := range ids {
-		if !commits[id] {
-			absent = append(absent, id)
-		}
-	}
-	if len(absent) == 0 {
-		return commits, nil
-	}
-	var in strings.Builder
-	for _, id := range absent {
-		in.WriteString(id.String() + "\n")
-	}
-	out, err := p.r.Pipe(in.String(), "cat-file", "--batch-check=%(objectname) %(objecttype)")
-	if err != nil {
-		return nil, err
-	}
-	for line := range strings.Lines(out) {
-		f := strings.Fields(line)
-		if len(f) != 2 || f[1] != "missing" {
-			continue
-		}
-		id, err := eventlog.ParseOID(f[0], "")
-		if err != nil {
-			continue
-		}
-		commits[id] = true
-	}
-	return commits, nil
+	return eventlog.Combine(events, git.NewAncestry(c.Repo))
 }
 
 // missing returns, sorted, one line per ref the view advertises whose object
@@ -402,9 +324,6 @@ func (c *cache) log(checkout string, args ...string) ([]eventlog.Event, error) {
 		}
 		id, rest, _ := strings.Cut(head, " ")
 		date, name, _ := strings.Cut(rest, " ")
-		if name == "git-remote-syncfolder" {
-			name = ""
-		}
 		d, err := strconv.ParseInt(date, 10, 64)
 		cs, err2 := eventlog.Parse(msg, c.format)
 		if err := errors.Join(err, err2); err != nil {
@@ -435,15 +354,12 @@ func (c *cache) writeView(v eventlog.View) error {
 	if err != nil {
 		return err
 	}
+	// Only HEAD can be ignored.
 	for _, ig := range v.Ignored {
-		if ig.Ref.IsHEAD() {
-			if hasHead {
-				warn("%s; using %s", ig.Reason, head.String())
-			} else {
-				warn("%s; no branch to use", ig.Reason)
-			}
+		if hasHead {
+			warn("%s; using %s", ig.Reason, head.String())
 		} else {
-			warn("ignoring %s: %s", ig.Ref.String(), ig.Reason)
+			warn("%s; no branch to use", ig.Reason)
 		}
 	}
 	var diverged []eventlog.RefName

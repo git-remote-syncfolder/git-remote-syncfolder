@@ -539,23 +539,6 @@ type noAncestry struct{}
 
 func (noAncestry) IsAncestor(a, b eventlog.OID) bool { return false }
 
-func (noAncestry) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
-	res := make(map[eventlog.OID]bool, len(ids))
-	for _, id := range ids {
-		res[id] = true
-	}
-	return res, nil
-}
-
-func combine(t *testing.T, events []eventlog.Event, a eventlog.Ancestry) eventlog.View {
-	t.Helper()
-	v, err := eventlog.Combine(events, a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
-
 func (noAncestry) Independent(values []eventlog.OID) []eventlog.OID {
 	var res []eventlog.OID
 	for _, v := range values {
@@ -609,36 +592,6 @@ func TestCheckoutNameWithoutHost(t *testing.T) {
 	}
 	if got := checkoutName("host", "/Users/m/wt"); got != "host:/Users/m/wt" {
 		t.Errorf("name with host = %q", got)
-	}
-}
-
-func TestLogTreatsLegacyNameAsNone(t *testing.T) {
-	root := isolate(t)
-	repo := filepath.Join(root, "repo")
-	gitIn(t, root, "init", "-q", "--bare", repo)
-	g := git.Bare(repo)
-	tree, err := g.Run("mktree")
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := g.With("GIT_AUTHOR_NAME=git-remote-syncfolder", "GIT_AUTHOR_EMAIL=legacy",
-		"GIT_AUTHOR_DATE=1760000000 +0000", "GIT_COMMITTER_NAME=git-remote-syncfolder",
-		"GIT_COMMITTER_EMAIL=legacy", "GIT_COMMITTER_DATE=1760000000 +0000")
-	commit, err := legacy.Pipe("refs/heads/main updated to "+strings.Repeat("a", 40)+"\n", "commit-tree", tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Run("update-ref", "refs/syncfolder/log", commit); err != nil {
-		t.Fatal(err)
-	}
-
-	c := &cache{Repo: git.Bare(repo)}
-	evs, err := c.log("checkout", "refs/syncfolder/log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(evs) != 1 || evs[0].Name != "" || evs[0].Checkout != "checkout" || evs[0].Changes[0].Value.String() != strings.Repeat("a", 40) {
-		t.Fatalf("events = %+v", evs)
 	}
 }
 
@@ -852,23 +805,11 @@ func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
 	}
 }
 
-// commitsExcept is noAncestry where the given values are not commits.
-type commitsExcept struct {
-	noAncestry
-	not eventlog.OID
-}
-
-func (c commitsExcept) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
-	res, _ := c.noAncestry.Commits(ids)
-	res[c.not] = false
-	return res, nil
-}
-
 // TestPrintStatus: every shown ref says who pushed it, and each one that is not
 // a plain push says why it exists; hidden refs say why they are hidden.
 func TestPrintStatus(t *testing.T) {
 	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
-	c1, c2, tree := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	ch := func(ref, value string) eventlog.Change {
 		return eventlog.Change{Ref: testRef(t, ref), Value: testValue(t, value)}
 	}
@@ -876,14 +817,10 @@ func TestPrintStatus(t *testing.T) {
 		{ID: "e1", Checkout: idA, Name: "hostA:/a\x1b", Date: 100, Changes: []eventlog.Change{
 			ch("HEAD", "refs/heads/main"), ch("refs/heads/main", c1), ch("refs/heads/b/b", c1)}},
 		{ID: "e2", Checkout: idB, Date: 200, Changes: []eventlog.Change{
-			ch("refs/heads/main", c2), ch("refs/heads/b", c1), ch("refs/heads/t", tree)}},
-	}
-	oid, err := eventlog.ParseOID(tree, "sha1")
-	if err != nil {
-		t.Fatal(err)
+			ch("refs/heads/main", c2), ch("refs/heads/b", c1)}},
 	}
 	var b strings.Builder
-	printStatus(&b, combine(t, events, commitsExcept{not: oid}), idA)
+	printStatus(&b, eventlog.Combine(events, noAncestry{}), idA)
 	date := func(d int64) string { return time.Unix(d, 0).Format("2006-01-02 15:04") }
 	width := len("main-" + idA)
 	row := func(name, value string, d int64, by string) string {
@@ -896,11 +833,29 @@ func TestPrintStatus(t *testing.T) {
 		row("main", "2222222", 200, idB) +
 		"    diverged: this push wins over main-" + idA + "\n" +
 		row("main-"+idA, "1111111", 100, "hostA:/a? (this checkout)") +
-		"    diverged from main: merge it into main, then delete it\n" +
-		"\nnot shown:\n" +
-		"  refs/heads/t: it holds a non-commit, which a server would reject\n"
+		"    diverged from main: merge it into main, then delete it\n"
 	if got := b.String(); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestPrintStatusDropped: a ref that clashes even when renamed is listed as not
+// shown.
+func TestPrintStatusDropped(t *testing.T) {
+	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	ch := func(ref, value string) []eventlog.Change {
+		return []eventlog.Change{{Ref: testRef(t, ref), Value: testValue(t, value)}}
+	}
+	events := []eventlog.Event{
+		{ID: "e1", Checkout: idA, Date: 100, Changes: ch("refs/heads/b/b", c1)},
+		{ID: "e2", Checkout: idB, Date: 200, Changes: ch("refs/heads/b", c2)},
+		{ID: "e3", Checkout: idB, Date: 300, Changes: ch("refs/heads/b-"+idA, c2)},
+	}
+	var b strings.Builder
+	printStatus(&b, eventlog.Combine(events, noAncestry{}), idB)
+	if want := "\nnot shown:\n  refs/heads/b/b: clashes with b, even when renamed\n"; !strings.HasSuffix(b.String(), want) {
+		t.Fatalf("got:\n%s\nwant suffix:\n%s", b.String(), want)
 	}
 }
 
@@ -918,7 +873,7 @@ func TestPrintStatusRenamedWinner(t *testing.T) {
 		{ID: "e3", Checkout: idB, Date: 300, Changes: ch("refs/heads/b", c1)},
 	}
 	var b strings.Builder
-	printStatus(&b, combine(t, events, noAncestry{}), idB)
+	printStatus(&b, eventlog.Combine(events, noAncestry{}), idB)
 	out := b.String()
 	for _, want := range []string{
 		"\n    diverged: this push wins over b-" + idA + "/b-" + idA + "\n    renamed: b/b clashes with b, a newer push; delete it or push it under another name\n",
@@ -928,38 +883,6 @@ func TestPrintStatusRenamedWinner(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-}
-
-// TestCacheMigratesPeerLogs: a cache of an older version keeps its logs, now
-// under refs/syncfolder/logs/.
-func TestCacheMigratesPeerLogs(t *testing.T) {
-	root := isolate(t)
-	f := filepath.Join(root, "folder")
-	a := newCheckout(t, filepath.Join(root, "a"), f)
-	a.commit("x")
-	a.mustPush(branch("main"))
-	cache := "--git-dir=" + filepath.Join(a.dir, ".git", "syncfolder", a.id())
-	ref := "refs/syncfolder/logs/" + a.id()
-	tip := gitIn(t, root, cache, "rev-parse", "refs/syncfolder/self")
-	gitIn(t, root, cache, "update-ref", "-d", ref)
-	gitIn(t, root, cache, "update-ref", "refs/syncfolder/peers/"+a.id(), tip)
-	want := ref + " " + tip + "\nrefs/syncfolder/self " + tip
-	check := func() {
-		t.Helper()
-		h := a.session()
-		defer h.close()
-		if err := h.refresh(); err != nil {
-			t.Fatal(err)
-		}
-		if got := gitIn(t, root, cache, "for-each-ref", "--format=%(refname) %(objectname)", "refs/syncfolder/"); got != want {
-			t.Fatalf("cache refs:\n%s", got)
-		}
-	}
-	check()
-
-	// An older version run again recreates the old ref next to the new one.
-	gitIn(t, root, cache, "update-ref", "refs/syncfolder/peers/"+a.id(), tip)
-	check()
 }
 
 func TestCombineManyEventsIsFast(t *testing.T) {
@@ -987,7 +910,7 @@ func TestCombineManyEventsIsFast(t *testing.T) {
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, parent)}}})
 	}
 	start := time.Now()
-	v := combine(t, events, git.NewAncestry(g))
+	v := eventlog.Combine(events, git.NewAncestry(g))
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("combining 200 events took %v", d)
 	}
@@ -1031,7 +954,7 @@ func TestCombineHeadSymrefsHaveNoAncestry(t *testing.T) {
 	if _, err := g.Run("update-ref", "refs/heads/b", c2); err != nil {
 		t.Fatal(err)
 	}
-	v := combine(t, events, git.NewAncestry(g))
+	v := eventlog.Combine(events, git.NewAncestry(g))
 	if n := len(v.Refs[eventlog.Head].Live()); n != 2 {
 		t.Fatalf("%d live HEAD entries, want both symbolic targets", n)
 	}
@@ -1112,7 +1035,7 @@ func TestDivergedBlockSanitizesName(t *testing.T) {
 		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := combine(t, events, noAncestry{})
+	v := eventlog.Combine(events, noAncestry{})
 	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	out := buf.String()
@@ -1138,7 +1061,7 @@ func TestDivergedBlock(t *testing.T) {
 		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := combine(t, events, noAncestry{})
+	v := eventlog.Combine(events, noAncestry{})
 	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
@@ -1184,7 +1107,7 @@ func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
 		{ID: "eC", Checkout: "C", Name: "chost:/c", Date: 2,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := combine(t, events, noAncestry{})
+	v := eventlog.Combine(events, noAncestry{})
 	(&cache{self: "C"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	out := buf.String()
@@ -1214,7 +1137,7 @@ func TestDivergedAlignsNonASCII(t *testing.T) {
 		{ID: "e2", Checkout: "other", Name: "host:/b", Date: 1000000000,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := combine(t, events, noAncestry{})
+	v := eventlog.Combine(events, noAncestry{})
 	(&cache{self: "myid"}).diverged(v, testRef(t, "refs/heads/main"))
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
@@ -1246,7 +1169,7 @@ func TestDivergedQuiet(t *testing.T) {
 		{ID: "e2", Checkout: "myid", Name: "my-host:/Users/m/proj", Date: 1000000000,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
 	}
-	v := combine(t, events, noAncestry{})
+	v := eventlog.Combine(events, noAncestry{})
 	(&cache{self: "myid", quiet: true}).diverged(v, testRef(t, "refs/heads/main"))
 	if buf.String() != "" {
 		t.Fatalf("quiet block printed: %q", buf.String())
@@ -1288,7 +1211,7 @@ func TestSetHeadSkipsConflictNames(t *testing.T) {
 	if _, err := g.Run("update-ref", "refs/heads/a-B", c2); err != nil {
 		t.Fatal(err)
 	}
-	v := combine(t, []eventlog.Event{
+	v := eventlog.Combine([]eventlog.Event{
 		{ID: "e1", Checkout: "B", Date: 1, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/a"), Value: testValue(t, c2)}}},
 		{ID: "e2", Checkout: "A", Date: 2, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/a"), Value: testValue(t, c1)}}},
 		{ID: "e3", Checkout: "A", Date: 2, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/z"), Value: testValue(t, c3)}}},
@@ -1342,8 +1265,8 @@ func TestClashStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.push.ID = "pending"
-			pre := combine(t, tc.pre, noAncestry{})
-			post := combine(t, append(slices.Clip(tc.pre), tc.push), noAncestry{})
+			pre := eventlog.Combine(tc.pre, noAncestry{})
+			post := eventlog.Combine(append(slices.Clip(tc.pre), tc.push), noAncestry{})
 			deleted := map[eventlog.RefName]bool{}
 			for _, d := range tc.deleted {
 				deleted[testRef(t, d)] = true

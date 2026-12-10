@@ -908,38 +908,6 @@ func TestHeadFallbackClone(t *testing.T) {
 	})
 }
 
-// TestLegacyNonCommitBranchIgnored: a non-commit branch value from an old log
-// is absent, so a plain push creates the branch normally.
-func TestLegacyNonCommitBranchIgnored(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	a := w.machine("a")
-	a.init(w, sha1)
-	x := w.pushCommit(a, "x")
-	tree := w.revParse(a.work, x+"^{tree}")
-	w.replaceLog(a, "refs/heads/bad updated to "+tree+"\nrefs/heads/main updated to "+x)
-
-	_, stderr, err := w.gitSplit(a.work, "fetch", "origin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(stderr, "non-commit") {
-		t.Fatalf("fetch did not warn about the non-commit branch:\n%s", stderr)
-	}
-	if _, ok := w.lsRemote("", "syncfolder::"+a.folder)["refs/heads/bad"]; ok {
-		t.Fatal("non-commit branch is shown")
-	}
-
-	y := w.commit(a, "y")
-	w.git(a.work, "push", "origin", y+":refs/heads/bad")
-	if got := w.lsRemote("", "syncfolder::"+a.folder)["refs/heads/bad"]; got != y {
-		t.Fatalf("bad = %s, want %s", got, y)
-	}
-	if log := w.logMessage(a); !strings.Contains(log, "refs/heads/bad updated to "+y) || strings.Contains(log, ", force") {
-		t.Fatalf("push not recorded as a normal create:\n%s", log)
-	}
-}
-
 // TestPushFromSubdirectoryAndWorktree: the helper works from both locations.
 // It passes on f705bef; it guards the new import path.
 func TestPushFromSubdirectoryAndWorktree(t *testing.T) {

@@ -2,7 +2,6 @@ package git
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -97,24 +96,6 @@ func TestIndependent(t *testing.T) {
 	if got := NewAncestry(g).Independent(missing); !slices.Equal(got, missing) {
 		t.Fatalf("missing object not independent: %v", got)
 	}
-
-	got, err := NewAncestry(g).Commits(append(values, missing...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range ids(commits[0], commits[1], commits[2]) {
-		if !got[id] {
-			t.Errorf("commits[%s] = false, want true", id)
-		}
-	}
-	for _, id := range ids(tag, otherTree) {
-		if got[id] {
-			t.Errorf("commits[%s] = true, want false", id)
-		}
-	}
-	if got[missing[0]] {
-		t.Errorf("commits[missing] = true, want false")
-	}
 }
 
 func TestParseVersion(t *testing.T) {
@@ -141,16 +122,5 @@ func TestParseVersion(t *testing.T) {
 				t.Fatalf("parseVersion(%q) = %q %d.%d, want %q %d.%d", tc.out, version, major, minor, tc.version, tc.major, tc.minor)
 			}
 		})
-	}
-}
-
-func TestCommitsError(t *testing.T) {
-	id, err := eventlog.ParseOID(strings.Repeat("a", 40), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = NewAncestry(Bare(filepath.Join(t.TempDir(), "missing"))).Commits([]eventlog.OID{id})
-	if err == nil {
-		t.Fatal("Commits in a missing repo succeeded")
 	}
 }

@@ -11,8 +11,7 @@ import (
 )
 
 // TestRobustMissingObjectsKeepView: a cache whose folder has not delivered the
-// shared objects yet keeps its last view instead of reporting the cached values
-// as non-commits, which would delete the cache's refs. Fetch and push fail early
+// shared objects yet keeps its last view and refs. Fetch and push fail early
 // with one message per affected ref.
 func TestRobustMissingObjectsKeepView(t *testing.T) {
 	root := isolate(t)
