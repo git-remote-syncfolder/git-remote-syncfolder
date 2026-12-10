@@ -648,7 +648,7 @@ func testConflictMessage(t *testing.T, w *world, format objFormat) {
 	// Both checkouts report the divergence and the loser's entry.
 	for _, out := range []string{stderrWinner, stderrLoser} {
 		for _, want := range []string{
-			"main diverged; the newest push wins",
+			"main diverged; the push listed first wins",
 			"main-" + loserID,
 		} {
 			if !strings.Contains(out, want) {
@@ -806,7 +806,7 @@ func TestConflictMessageTwoRefs(t *testing.T) {
 	outs := map[string]string{"a": outA, "b": outB, "clone": outC}
 	for name, out := range outs {
 		for _, ref := range []string{"main", "feature"} {
-			if n := strings.Count(out, ref+" diverged; the newest push wins"); n != 1 {
+			if n := strings.Count(out, ref+" diverged; the push listed first wins"); n != 1 {
 				t.Errorf("%s: %d %s headers:\n%s", name, n, ref, out)
 			}
 		}
@@ -1772,10 +1772,10 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fetch: %v\n%s", err, stderr)
 		}
-		for _, want := range []string{"shown as", "refs/heads/feature", "refs/heads/feature/x", "refs/heads/Topic", "refs/heads/topic"} {
-			if !strings.Contains(stderr, want) {
-				t.Errorf("warning missing %q:\n%s", want, stderr)
-			}
+		// Fetch warns with the sentence --status shows below the renamed name.
+		if !regexp.MustCompile(`(?m)^git-remote-syncfolder: (feature-[0-9a-f]{32}/x: renamed: feature/x clashes with feature|feature-[0-9a-f]{32}: renamed: feature clashes with feature/x), which wins; delete it or push it under another name$`).MatchString(stderr) ||
+			!regexp.MustCompile(`(?m)^git-remote-syncfolder: (Topic-[0-9a-f]{32}: renamed: Topic clashes with topic|topic-[0-9a-f]{32}: renamed: topic clashes with Topic), which wins; delete it or push it under another name$`).MatchString(stderr) {
+			t.Errorf("rename warnings missing:\n%s", stderr)
 		}
 	}
 	if got := w.revParse(a.work, "origin/main"); got != x {
@@ -1846,10 +1846,8 @@ func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fetch: %v\n%s", err, stderr)
 		}
-		for _, want := range []string{"shown as", "refs/heads/main-" + loserID, "refs/heads/" + real} {
-			if !strings.Contains(stderr, want) {
-				t.Errorf("warning missing %q:\n%s", want, stderr)
-			}
+		if want := "main-" + loserID + "-" + loserID + ": renamed: main-" + loserID + " clashes with " + real + ", which wins; delete it or push it under another name"; !strings.Contains(stderr, want) {
+			t.Errorf("warning missing %q:\n%s", want, stderr)
 		}
 	}
 	shown := "refs/heads/main-" + loserID + "-" + loserID

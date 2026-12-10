@@ -152,8 +152,7 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 			why = append(why, "diverged: this push wins over "+strings.Join(l, ", "))
 		}
 		if rn, ok := renamed[r.name]; ok {
-			why = append(why, fmt.Sprintf("renamed: %s clashes with %s, a newer push; delete it or push it under another name",
-				shortRef(rn.Name.String()), shortRef(rn.Kept.String())))
+			why = append(why, renamedWhy(rn))
 		}
 		for _, w := range why {
 			fmt.Fprintf(out, "    %s\n", Sanitize(w))
@@ -162,7 +161,7 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 
 	var hidden []string
 	for _, d := range v.Dropped {
-		hidden = append(hidden, fmt.Sprintf("%s: clashes with %s, even when renamed", d.Dropped.String(), shortRef(d.Kept.String())))
+		hidden = append(hidden, droppedWhy(d))
 	}
 	for _, ig := range v.Ignored {
 		hidden = append(hidden, ig.Ref.String()+": "+ig.Reason)

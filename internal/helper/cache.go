@@ -336,11 +336,8 @@ func (c *cache) log(checkout string, args ...string) ([]eventlog.Event, error) {
 
 // writeView sets the cache refs to the view and reports newly diverged refs.
 func (c *cache) writeView(v eventlog.View) error {
-	for _, r := range v.Renamed {
-		warn("%s clashes with %s; shown as %s", r.Name.String(), r.Kept.String(), r.Shown.String())
-	}
-	for _, d := range v.Dropped {
-		warn("dropping ref %q: it collides with %q", d.Dropped.String(), d.Kept.String())
+	for _, line := range viewWarnings(v) {
+		warn("%s", line)
 	}
 	want := v.Values()
 	created, err := syncRefs(c.Repo, want)
@@ -467,7 +464,7 @@ func (c *cache) diverged(v eventlog.View, ref eventlog.RefName) {
 		lines = append(lines, line{shown, abbrev(e.Value.String()), time.Unix(e.Date, 0).Format("2006-01-02 15:04"), Sanitize(name)})
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "git-remote-syncfolder: %s diverged; the newest push wins\n", short)
+	fmt.Fprintf(&b, "git-remote-syncfolder: %s diverged; the push listed first wins\n", short)
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	for _, l := range lines {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", l.shown, l.id, l.date, l.name)

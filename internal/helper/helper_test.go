@@ -829,13 +829,20 @@ func TestPrintStatus(t *testing.T) {
 	want := "HEAD -> main\n" +
 		row("b", "1111111", 200, idB) +
 		row("b-"+idA+"/b", "1111111", 100, "hostA:/a? (this checkout)") +
-		"    renamed: b/b clashes with b, a newer push; delete it or push it under another name\n" +
+		"    renamed: b/b clashes with b, which wins; delete it or push it under another name\n" +
 		row("main", "2222222", 200, idB) +
 		"    diverged: this push wins over main-" + idA + "\n" +
 		row("main-"+idA, "1111111", 100, "hostA:/a? (this checkout)") +
 		"    diverged from main: merge it into main, then delete it\n"
 	if got := b.String(); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// A fetch warns with the sentence --status shows below the renamed name.
+	shown := "b-" + idA + "/b"
+	warnings := viewWarnings(eventlog.Combine(events, noAncestry{}))
+	if len(warnings) != 1 || !strings.HasPrefix(warnings[0], shown+": ") ||
+		!strings.Contains(want, row(shown, "1111111", 100, "hostA:/a? (this checkout)")+"    "+strings.TrimPrefix(warnings[0], shown+": ")+"\n") {
+		t.Fatalf("warnings %q do not match:\n%s", warnings, want)
 	}
 }
 
@@ -854,8 +861,13 @@ func TestPrintStatusDropped(t *testing.T) {
 	}
 	var b strings.Builder
 	printStatus(&b, eventlog.Combine(events, noAncestry{}), idB)
-	if want := "\nnot shown:\n  refs/heads/b/b: clashes with b, even when renamed\n"; !strings.HasSuffix(b.String(), want) {
+	if want := "\nnot shown:\n  b/b: clashes with b, even when renamed\n"; !strings.HasSuffix(b.String(), want) {
 		t.Fatalf("got:\n%s\nwant suffix:\n%s", b.String(), want)
+	}
+	// A fetch warns with the same sentence.
+	warnings := viewWarnings(eventlog.Combine(events, noAncestry{}))
+	if len(warnings) != 1 || !strings.Contains(b.String(), "\n  "+strings.TrimPrefix(warnings[0], "not shown: ")+"\n") {
+		t.Fatalf("warnings %q do not match:\n%s", warnings, b.String())
 	}
 }
 
@@ -876,8 +888,8 @@ func TestPrintStatusRenamedWinner(t *testing.T) {
 	printStatus(&b, eventlog.Combine(events, noAncestry{}), idB)
 	out := b.String()
 	for _, want := range []string{
-		"\n    diverged: this push wins over b-" + idA + "/b-" + idA + "\n    renamed: b/b clashes with b, a newer push; delete it or push it under another name\n",
-		"\n    diverged from b/b, which is shown as b-" + idC + "/b\n    renamed: b/b-" + idA + " clashes with b, a newer push; delete it or push it under another name\n",
+		"\n    diverged: this push wins over b-" + idA + "/b-" + idA + "\n    renamed: b/b clashes with b, which wins; delete it or push it under another name\n",
+		"\n    diverged from b/b, which is shown as b-" + idC + "/b\n    renamed: b/b-" + idA + " clashes with b, which wins; delete it or push it under another name\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -1068,7 +1080,7 @@ func TestDivergedBlock(t *testing.T) {
 	if len(lines) != 4 {
 		t.Fatalf("block has %d lines:\n%s", len(lines), buf.String())
 	}
-	if lines[0] != "git-remote-syncfolder: main diverged; the newest push wins" {
+	if lines[0] != "git-remote-syncfolder: main diverged; the push listed first wins" {
 		t.Errorf("header = %q", lines[0])
 	}
 	if !strings.Contains(lines[1], "main") || !strings.Contains(lines[1], "9999999") ||
