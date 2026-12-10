@@ -67,21 +67,11 @@ func readView(dir string) (eventlog.View, error) {
 	if c.format, err = c.Run("rev-parse", "--show-object-format"); err != nil {
 		return eventlog.View{}, err
 	}
-	tips, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", logsPrefix)
+	logs, _, err := c.cachedLogs()
 	if err != nil {
 		return eventlog.View{}, err
 	}
-	var events []eventlog.Event
-	for line := range strings.Lines(tips) {
-		id, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
-		evs, err := c.log(id, tip)
-		if err != nil {
-			warn("ignoring checkout %s with an unreadable log: %v", id, err)
-			continue
-		}
-		events = append(events, evs...)
-	}
-	return eventlog.Combine(events, git.NewAncestry(c.Repo))
+	return c.combine(logs)
 }
 
 // printStatus writes HEAD, then each shown name with its value, push date and

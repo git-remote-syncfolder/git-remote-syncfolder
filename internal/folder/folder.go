@@ -3,8 +3,10 @@
 package folder
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -115,19 +117,27 @@ func (f Folder) Usable() error {
 	return fmt.Errorf("%s exists but is not a git-remote-syncfolder folder; choose a new path", f)
 }
 
-// Create sets up a new folder for the object format; it never rewrites existing files.
+// Create sets up a new folder for the object format; it never rewrites existing
+// files. The marker comes first, so a create that is interrupted later leaves a
+// folder Usable accepts, and the next push finishes it.
 func (f Folder) Create(format string) error {
 	if err := f.Usable(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(f.Path("objects", "pack"), 0o777); err != nil {
+	if err := os.MkdirAll(string(f), 0o777); err != nil {
 		return err
 	}
-	if err := createFile(f.Path("README.txt"), readme); err != nil {
+	if err := createFile(f.Path(markerName(format)), ""); err != nil {
 		return err
 	}
-	return createFile(f.Path(markerName(format)), "")
+	if err := mkdirAll(f.Path("objects", "pack"), 0o777); err != nil {
+		return err
+	}
+	return createFile(f.Path("README.txt"), readme)
 }
+
+// mkdirAll is os.MkdirAll; a test replaces it to fail a step of Create.
+var mkdirAll = os.MkdirAll
 
 // createFile writes a file unless it exists.
 func createFile(path, content string) error {
@@ -182,7 +192,8 @@ func RemoveLocks(dir string) error {
 }
 
 // WritePack packs the objects of revs (rev-list input) into the store,
-// staging the files in dir; g must reach all objects.
+// staging the files in dir; g must reach all objects. An empty pack, as a
+// delete push has, is dropped.
 func (f Folder) WritePack(g git.Repo, dir, revs string) error {
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return err
@@ -191,11 +202,15 @@ func (f Folder) WritePack(g git.Repo, dir, revs string) error {
 	if err != nil {
 		return err
 	}
+	empty, err := packEmpty(filepath.Join(dir, "pack-"+hash+".pack"))
+	if err != nil {
+		return err
+	}
 	for _, ext := range []string{".pack", ".rev", ".idx"} {
 		name := "pack-" + hash + ext
 		src, dst := filepath.Join(dir, name), f.Path("objects", "pack", name)
 		move := os.Rename
-		if _, err := os.Stat(dst); err == nil {
+		if _, err := os.Stat(dst); err == nil || empty {
 			move = func(src, _ string) error { return os.Remove(src) }
 		}
 		if err := move(src, dst); err != nil {
@@ -203,4 +218,18 @@ func (f Folder) WritePack(g git.Repo, dir, revs string) error {
 		}
 	}
 	return nil
+}
+
+// packEmpty reports whether the pack file holds no objects.
+func packEmpty(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	var header [12]byte
+	if _, err := io.ReadFull(file, header[:]); err != nil {
+		return false, err
+	}
+	return binary.BigEndian.Uint32(header[8:]) == 0, nil
 }

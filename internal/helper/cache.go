@@ -139,6 +139,9 @@ func (c *cache) stale() bool {
 // computes and writes the combined view. A folder without a marker is new or
 // was gone, so its cache is forgotten: the next push starts from scratch.
 func (c *cache) refresh() (*state, error) {
+	if err := c.dropTmpRefs(); err != nil {
+		return nil, err
+	}
 	format, err := c.f.Format()
 	if err != nil {
 		return nil, err
@@ -159,25 +162,19 @@ func (c *cache) refresh() (*state, error) {
 	if err != nil {
 		return nil, err
 	}
-	cached, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", logsPrefix)
+	logs, tips, err := c.cachedLogs()
 	if err != nil {
 		return nil, err
 	}
-	logs, tips := map[string][]eventlog.Event{}, map[string]string{}
-	for line := range strings.Lines(cached) {
-		id, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
-		tips[id] = tip
-		if logs[id], err = c.log(id, tip); err != nil {
-			warn("ignoring checkout %s with an unreadable log: %v", id, err)
-		}
-	}
 	st := &state{}
 	// An alternate to missing objects only makes git upload-pack fail.
+	alternates := filepath.Join(c.dir, "objects", "info", "alternates")
 	if _, err := os.Stat(c.f.Path("objects")); err == nil {
-		alternates := filepath.Join(c.dir, "objects", "info", "alternates")
 		if err := os.WriteFile(alternates, []byte(c.f.Path("objects")+"\n"), 0o666); err != nil {
 			return nil, err
 		}
+	} else if err := os.Remove(alternates); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	for _, id := range ids {
 		tip, err := c.f.Repo(id).Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/log")
@@ -199,10 +196,103 @@ func (c *cache) refresh() (*state, error) {
 	for _, evs := range logs {
 		st.events = append(st.events, evs...)
 	}
-	if st.view, err = eventlog.Combine(st.events, git.NewAncestry(c.Repo)); err != nil {
+	if st.view, err = c.combine(logs); err != nil {
 		return nil, err
 	}
 	return st, c.writeView(st.view)
+}
+
+// dropTmpRefs deletes the tmp refs a killed fetch left behind.
+func (c *cache) dropTmpRefs() error {
+	out, err := c.Run("for-each-ref", "--format=delete %(refname)", "refs/syncfolder/tmp/")
+	if err != nil || out == "" {
+		return err
+	}
+	_, err = c.Pipe(out+"\n", "update-ref", "--stdin")
+	return err
+}
+
+// cachedLogs reads the cache's copies of the checkouts' logs: their events by
+// checkout and their tips. It writes nothing.
+func (c *cache) cachedLogs() (map[string][]eventlog.Event, map[string]string, error) {
+	out, err := c.Run("for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", logsPrefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	logs, tips := map[string][]eventlog.Event{}, map[string]string{}
+	for line := range strings.Lines(out) {
+		id, tip, _ := strings.Cut(strings.TrimSpace(line), " ")
+		tips[id] = tip
+		if logs[id], err = c.log(id, tip); err != nil {
+			warn("ignoring checkout %s with an unreadable log: %v", id, err)
+		}
+	}
+	return logs, tips, nil
+}
+
+// combine computes the view of the logs; values the folder has not delivered
+// yet keep their ref instead of reading as non-commits.
+func (c *cache) combine(logs map[string][]eventlog.Event) (eventlog.View, error) {
+	var events []eventlog.Event
+	for _, evs := range logs {
+		events = append(events, evs...)
+	}
+	return eventlog.Combine(events, newPresence(c.Repo))
+}
+
+// presence is ancestry over r that reports a value whose object is absent as a
+// commit: a log may arrive before its objects, and a missing object must not
+// hide the ref that names it.
+type presence struct {
+	eventlog.Ancestry
+	r      git.Repo
+	warned map[eventlog.OID]bool
+}
+
+// newPresence returns ancestry over r that keeps values with missing objects.
+func newPresence(r git.Repo) presence {
+	return presence{Ancestry: git.NewAncestry(r), r: r, warned: map[eventlog.OID]bool{}}
+}
+
+// Commits reports absent objects as commits, warning once per object.
+func (p presence) Commits(ids []eventlog.OID) (map[eventlog.OID]bool, error) {
+	commits, err := p.Ancestry.Commits(ids)
+	if err != nil {
+		return nil, err
+	}
+	var absent []eventlog.OID
+	for _, id := range ids {
+		if !commits[id] {
+			absent = append(absent, id)
+		}
+	}
+	if len(absent) == 0 {
+		return commits, nil
+	}
+	var in strings.Builder
+	for _, id := range absent {
+		in.WriteString(id.String() + "\n")
+	}
+	out, err := p.r.Pipe(in.String(), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		if len(f) != 2 || f[1] != "missing" {
+			continue
+		}
+		id, err := eventlog.ParseOID(f[0], "")
+		if err != nil {
+			continue
+		}
+		commits[id] = true
+		if !p.warned[id] {
+			p.warned[id] = true
+			warn("keeping the value %s: its objects are missing from the folder", abbrev(id.String()))
+		}
+	}
+	return commits, nil
 }
 
 // accept fetches the log of checkout id and takes it once all its values are present.

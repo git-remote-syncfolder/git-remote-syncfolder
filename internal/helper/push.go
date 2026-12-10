@@ -104,7 +104,7 @@ func (h *helper) apply(specs []pushSpec) error {
 		return err
 	}
 	c := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects)
-	anc, v := git.NewAncestry(c), h.st.view
+	anc, v := newPresence(c), h.st.view
 	advertised := v.Values()
 	head, _ := git.Working.Run("symbolic-ref", "-q", "HEAD")
 	changes := map[eventlog.RefName]*eventlog.Change{}
@@ -240,15 +240,20 @@ func (h *helper) apply(specs []pushSpec) error {
 	if h.dryRun {
 		return nil
 	}
+	old := h.self
 	if h.st.split {
-		if err := h.setID(ev.Checkout); err != nil {
-			return err
-		}
+		// The new ID names the checkout repo that write creates, but it is
+		// stored only once the push is recorded, so a failure keeps the old one.
+		h.self = ev.Checkout
 	}
 	if err := h.write(c, format, ownTip, ev, anc); err != nil {
+		h.self = old
 		return err
 	}
 	if h.st.split {
+		if err := h.setID(h.self); err != nil {
+			return err
+		}
 		h.c.lock.Close()
 		os.RemoveAll(h.c.dir)
 		h.c = nil

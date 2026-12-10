@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
 func TestFolderIDsIgnoreUnknownEntries(t *testing.T) {
@@ -100,6 +103,66 @@ func TestFolderUsable(t *testing.T) {
 	}
 	if err := f.Usable(); err != nil {
 		t.Fatalf("initialized folder: %v", err)
+	}
+}
+
+// TestRobustCreateFailsAfterMarker: the marker is the folder's identity, so a
+// Create that fails at a later step leaves a folder that Usable accepts.
+func TestRobustCreateFailsAfterMarker(t *testing.T) {
+	f := Folder(filepath.Join(t.TempDir(), "new"))
+	mkdirAll = func(path string, perm os.FileMode) error {
+		if strings.HasSuffix(path, filepath.Join("objects", "pack")) {
+			return os.ErrPermission
+		}
+		return os.MkdirAll(path, perm)
+	}
+	defer func() { mkdirAll = os.MkdirAll }()
+	if err := f.Create("sha1"); err == nil {
+		t.Fatal("Create succeeded with a blocked objects directory")
+	}
+	if _, err := os.Stat(f.Path(markerName("sha1"))); err != nil {
+		t.Fatalf("marker missing after a failed Create: %v", err)
+	}
+	if err := f.Usable(); err != nil {
+		t.Fatalf("folder after a failed Create is unusable: %v", err)
+	}
+}
+
+// TestRobustWritePackSkipsEmptyPack: a push without new objects (a delete, or a
+// value already in the store) must not leave an empty pack behind.
+func TestRobustWritePackSkipsEmptyPack(t *testing.T) {
+	root := t.TempDir()
+	g := git.Bare("")
+	if _, err := g.Run("init", "-q", "--bare", filepath.Join(root, "repo")); err != nil {
+		t.Fatal(err)
+	}
+	g = git.Bare(filepath.Join(root, "repo"))
+	f := Folder(filepath.Join(root, "folder"))
+	if err := f.Create("sha1"); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := g.Run("mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := g.Pipe("x\n", "commit-tree", tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(root, "stage")
+	for _, revs := range []string{"", commit + "\n^" + commit} {
+		if err := f.WritePack(g, stage, revs); err != nil {
+			t.Fatal(err)
+		}
+		if names, err := os.ReadDir(f.Path("objects", "pack")); err != nil || len(names) != 0 {
+			t.Fatalf("revs %q wrote packs: %v, %v", revs, names, err)
+		}
+	}
+	if err := f.WritePack(g, stage, commit); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := os.ReadDir(f.Path("objects", "pack")); err != nil || len(names) != 3 {
+		t.Fatalf("objects wrote %v, %v; want a pack, index and reverse index", names, err)
 	}
 }
 

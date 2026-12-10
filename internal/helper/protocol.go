@@ -269,7 +269,8 @@ func (h *helper) option(arg string) string {
 
 // uploadPack refreshes the cache and serves it with git upload-pack. A folder
 // without a marker reads as an empty remote, with a warning, so a missing folder
-// can be cloned or added as a remote before its first push.
+// can be cloned or added as a remote before its first push. The cache stays
+// locked while upload-pack runs, so no refresh resets it under the transfer.
 func (h *helper) uploadPack(out *bufio.Writer) error {
 	if err := h.refresh(); err != nil {
 		return err
@@ -277,7 +278,6 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 	if err := h.warnMissingFolder(); err != nil {
 		return err
 	}
-	h.c.lock.Close()
 	fmt.Fprintln(out)
 	if err := out.Flush(); err != nil {
 		return err
