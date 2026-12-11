@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/helper"
 )
 
 var (
@@ -217,6 +219,16 @@ func (w *world) objFormatOf(dir string) string {
 
 func (w *world) cfg(m *machine, key string) string {
 	return strings.TrimSpace(w.git(m.work, "config", "--get", key))
+}
+
+// id returns the checkout's effective ID, or "" without a seed.
+func (w *world) id(m *machine) string {
+	seed, err := w.run(m.work, "git", "config", "--get", "remote.origin.syncfolderid")
+	if err != nil {
+		return ""
+	}
+	dir := strings.TrimSpace(w.git(m.work, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	return helper.CheckoutID(strings.TrimSpace(seed), dir)
 }
 
 // localConfig returns the checkout's local config.
@@ -452,8 +464,8 @@ func conflictParts(w *world, a, b *machine, y, z string) (winner, loser *machine
 	w.syncBoth(a.folder, b.folder)
 	w.git(a.work, "fetch", "origin")
 	w.git(b.work, "fetch", "origin")
-	idA := w.cfg(a, "remote.origin.syncfolderid")
-	idB := w.cfg(b, "remote.origin.syncfolderid")
+	idA := w.id(a)
+	idB := w.id(b)
 	if w.lsRemote("", "syncfolder::"+b.folder)["refs/heads/main"] == z {
 		return b, a, z, y, idA
 	}
@@ -493,9 +505,9 @@ func testPushClone(t *testing.T, w *world, format objFormat) {
 	a.init(w, format)
 	x := w.pushCommit(a, "x")
 
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	if !hex32.MatchString(id) {
-		t.Fatalf("syncfolderid %q is not 32 lowercase hex", id)
+		t.Fatalf("checkout ID %q is not 32 lowercase hex", id)
 	}
 	assertLayout(t, a.folder, id, format)
 
@@ -544,7 +556,7 @@ func TestPushFromSubdirectoryNamesCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	repo := filepath.Join(a.folder, id+".git")
 	got := strings.TrimSpace(w.git("", "--git-dir="+repo, "log", "-1", "--format=%an", "refs/syncfolder/log"))
 	if want := host + ":" + top; got != want {
@@ -593,8 +605,8 @@ func testConcurrentPushConflict(t *testing.T, w *world, format objFormat) {
 	w.sync(a.folder, b.folder)
 	b.clone(w)
 
-	idA := w.cfg(a, "remote.origin.syncfolderid")
-	idB := w.cfg(b, "remote.origin.syncfolderid")
+	idA := w.id(a)
+	idB := w.id(b)
 
 	y := w.pushCommit(a, "y")
 	z := w.pushCommit(b, "z")
@@ -678,7 +690,7 @@ func testConflictMessage(t *testing.T, w *world, format objFormat) {
 	if w.revParse(a.work, "origin/main") == z {
 		winner, loser = b, a
 	}
-	loserID := w.cfg(loser, "remote.origin.syncfolderid")
+	loserID := w.id(loser)
 	stderrWinner, stderrLoser := stderrA, stderrB
 	if winner == b {
 		stderrWinner, stderrLoser = stderrB, stderrA
@@ -814,8 +826,8 @@ func TestConflictMessageTwoRefs(t *testing.T) {
 	w.syncBoth(a.folder, b.folder)
 
 	refs := w.lsRemote("", "syncfolder::"+a.folder)
-	idA := w.cfg(a, "remote.origin.syncfolderid")
-	idB := w.cfg(b, "remote.origin.syncfolderid")
+	idA := w.id(a)
+	idB := w.id(b)
 	mainWinner, featureWinner := a, a
 	if refs["refs/heads/main"] == z {
 		mainWinner = b
@@ -1084,8 +1096,8 @@ func TestRewriteForcePush(t *testing.T) {
 	w.sync(a.folder, b.folder)
 	b.clone(w)
 
-	idA := w.cfg(a, "remote.origin.syncfolderid")
-	idB := w.cfg(b, "remote.origin.syncfolderid")
+	idA := w.id(a)
+	idB := w.id(b)
 
 	w.pushCommit(a, "y")
 	w.sync(a.folder, b.folder)
@@ -1277,31 +1289,189 @@ func TestCopiedCheckout(t *testing.T) {
 	a.init(w, sha1)
 	w.pushCommit(a, "x")
 
-	// Copy the whole working repo (incl. .git) and its folder replica: a2 is
-	// now the same checkout (same syncfolderid), pointed at its own replica.
+	// Copy the whole working repo (incl. .git) and its folder replica. A copy
+	// at another path would take a new ID at once, so both later run at a's
+	// path, like the two machines of a cloned pair.
 	a2 := w.machine("a2")
 	w.sync(a.work, a2.work)
 	w.sync(a.folder, a2.folder)
 	w.git(a2.work, "remote", "set-url", "origin", "syncfolder::"+a2.folder)
+	id := w.id(a)
 
 	// Both copies push different commits before syncing.
 	y := w.pushCommit(a, "y")
-	z := w.pushCommit(a2, "z")
+	held := filepath.Join(w.root, "a-held")
+	if err := os.Rename(a.work, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(a2.work, a.work); err != nil {
+		t.Fatal(err)
+	}
+	a2AtA := &machine{name: "a2", work: a.work, folder: a2.folder}
+	z := w.pushCommit(a2AtA, "z")
 
 	// Sync the two replicas with Syncthing-style conflict copies (a wins).
 	syncBoth(t, a.folder, a2.folder)
 
-	// Next push/fetch from the copied checkout: fetch sees a's commit, merge,
-	// and push (which re-publishes under a new id).
-	w.git(a2.work, "fetch", "origin")
-	w.git(a2.work, "merge", "origin/main", "-m", "merge y")
-	w.git(a2.work, "push", "origin", "main")
+	// Next push/fetch from the copy: fetch sees a's commit and warns that the
+	// log does not descend, then the push re-publishes under a new id.
+	_, stderr, err := w.gitSplit(a2AtA.work, "fetch", "origin")
+	if err != nil {
+		t.Fatalf("fetch from the copy: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stderr, "does not descend") {
+		t.Fatalf("split not detected:\n%s", stderr)
+	}
+	w.git(a2AtA.work, "merge", "origin/main", "-m", "merge y")
+	w.git(a2AtA.work, "push", "origin", "main")
+	if got := w.id(a2AtA); got == id {
+		t.Fatalf("split checkout kept its ID %s", got)
+	}
 
 	b := w.machine("b")
 	w.sync(a2.folder, b.folder)
 	b.clone(w)
 	w.git(b.work, "merge-base", "--is-ancestor", y, "origin/main")
 	w.git(b.work, "merge-base", "--is-ancestor", z, "origin/main")
+}
+
+// TestCopiedCheckoutTakesNewIDBeforeWriting: a checkout copied to another path
+// takes a new ID at its next command, so the copy never writes the original's
+// checkout repo.
+func TestCopiedCheckoutTakesNewIDBeforeWriting(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	id := w.id(a)
+	tip := w.logTip(a)
+
+	// The copy keeps the folder, so its remote URL is the original's; only its
+	// path changed.
+	a2 := &machine{name: "a2", work: filepath.Join(w.root, "a2", "work")}
+	w.sync(a.work, a2.work)
+	z := w.commit(a2, "z")
+	_, stderr, err := w.gitSplit(a2.work, "push", "origin", "main")
+	if err != nil {
+		t.Fatalf("push from the copy: %v\n%s", err, stderr)
+	}
+	if strings.Contains(stderr, "does not descend") {
+		t.Fatalf("copy relied on split detection:\n%s", stderr)
+	}
+	id2 := w.id(a2)
+	if !hex32.MatchString(id2) || id2 == id {
+		t.Fatalf("copied checkout ID = %q, original %q", id2, id)
+	}
+	original := filepath.Join(a.folder, id+".git")
+	if got := strings.TrimSpace(w.git("", "--git-dir="+original, "rev-parse", "refs/syncfolder/log")); got != tip {
+		t.Fatalf("the copy wrote the original's log: %s -> %s", tip, got)
+	}
+	mustExist(t, filepath.Join(a.folder, id2+".git"))
+	mustExist(t, filepath.Join(a2.work, ".git", "syncfolder", id)) // the old cache stays
+
+	// The original catches up; both checkouts' pushes combine normally.
+	w.git(a.work, "fetch", "origin")
+	w.git(a.work, "merge", "origin/main", "-m", "merge z")
+	y := w.pushCommit(a, "y")
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	if refs["refs/heads/main"] != y {
+		t.Fatalf("main = %s, want %s: %v", refs["refs/heads/main"], y, refs)
+	}
+	for r := range refs {
+		if strings.HasPrefix(r, "refs/heads/main-") {
+			t.Fatalf("unexpected conflict name %s: %v", r, refs)
+		}
+	}
+	if _, _, err := w.gitSplit(a.work, "merge-base", "--is-ancestor", z, "origin/main"); err != nil {
+		t.Fatalf("the copy's commit %s is not part of main", z)
+	}
+}
+
+// TestMovedCheckoutTakesNewID: renaming a checkout's directory takes a new ID
+// at its next command, and its branches still show under their names.
+func TestMovedCheckoutTakesNewID(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.git(a.work, "branch", "feature")
+	w.git(a.work, "push", "origin", "feature")
+	id := w.id(a)
+	tip := w.logTip(a)
+
+	moved := &machine{name: "a", work: filepath.Join(w.root, "moved", "work"), folder: a.folder}
+	if err := os.MkdirAll(filepath.Dir(moved.work), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(a.work, moved.work); err != nil {
+		t.Fatal(err)
+	}
+	y := w.commit(moved, "y")
+	_, stderr, err := w.gitSplit(moved.work, "push", "origin", "main")
+	if err != nil {
+		t.Fatalf("push from the moved checkout: %v\n%s", err, stderr)
+	}
+	if strings.Contains(stderr, "does not descend") {
+		t.Fatalf("moved checkout relied on split detection:\n%s", stderr)
+	}
+	id2 := w.id(moved)
+	if !hex32.MatchString(id2) || id2 == id {
+		t.Fatalf("moved checkout ID = %q, original %q", id2, id)
+	}
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	if refs["refs/heads/main"] != y || refs["refs/heads/feature"] != x {
+		t.Fatalf("refs after the move = %v, want main %s and feature %s", refs, y, x)
+	}
+	for r := range refs {
+		if strings.HasPrefix(r, "refs/heads/main-") {
+			t.Fatalf("unexpected conflict name %s: %v", r, refs)
+		}
+	}
+	original := filepath.Join(a.folder, id+".git")
+	if got := strings.TrimSpace(w.git("", "--git-dir="+original, "rev-parse", "refs/syncfolder/log")); got != tip {
+		t.Fatalf("the move wrote the original's log: %s -> %s", tip, got)
+	}
+	mustExist(t, filepath.Join(a.folder, id2+".git"))
+}
+
+// TestOldCheckoutIDKeepsWorking: a checkout whose stored value is an ID from
+// the old scheme, not a seed, derives a new ID and keeps its branches.
+func TestOldCheckoutIDKeepsWorking(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.git(a.work, "branch", "feature")
+	w.git(a.work, "push", "origin", "feature")
+	old := w.id(a)
+
+	// An ID of the old scheme is also a valid seed; the helper cannot tell.
+	w.git(a.work, "config", "remote.origin.syncfolderid", strings.Repeat("a", 32))
+	id := w.id(a)
+	if id == old {
+		t.Fatalf("old checkout ID %s was not replaced", old)
+	}
+	w.git(a.work, "fetch", "origin")
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	if refs["refs/heads/main"] != x || refs["refs/heads/feature"] != x {
+		t.Fatalf("refs after the upgrade = %v, want main and feature at %s", refs, x)
+	}
+
+	y := w.pushCommit(a, "y")
+	refs = w.lsRemote("", "syncfolder::"+a.folder)
+	if refs["refs/heads/main"] != y || refs["refs/heads/feature"] != x {
+		t.Fatalf("refs after the push = %v, want main %s and feature %s", refs, y, x)
+	}
+	for r := range refs {
+		if strings.HasPrefix(r, "refs/heads/main-") {
+			t.Fatalf("unexpected conflict name %s: %v", r, refs)
+		}
+	}
+	mustExist(t, filepath.Join(a.folder, old+".git"))
+	mustExist(t, filepath.Join(a.folder, id+".git"))
 }
 
 func TestRecoveryNoLocal(t *testing.T) {
@@ -1313,7 +1483,7 @@ func TestRecoveryNoLocal(t *testing.T) {
 	w.git(a.work, "branch", "feature")
 	w.git(a.work, "push", "origin", "feature")
 
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	recovered := filepath.Join(w.root, "recovered")
 	w.git(w.root, "clone", "--no-local", filepath.Join(a.folder, id+".git"), recovered)
 
@@ -1431,7 +1601,7 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, markerName(sha1))); err != nil {
 		t.Fatalf("push did not create the folder: %v", err)
 	}
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	head, err := os.ReadFile(filepath.Join(dir, id+".git", "HEAD"))
 	if err != nil {
 		t.Fatal(err)
@@ -1770,7 +1940,7 @@ func TestPeerHooksDoNotRun(t *testing.T) {
 	w.pushCommit(a, "x")
 
 	marker := filepath.Join(w.root, "peer-hook-ran")
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	hook := filepath.Join(a.folder, id+".git", "hooks", "reference-transaction")
 	w.write(hook, "#!/bin/sh\ntouch "+marker+"\nexit 1\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
@@ -1798,7 +1968,7 @@ func TestInvalidEventKeepsEarlierState(t *testing.T) {
 	b.clone(w)
 
 	y := w.pushCommit(a, "y")
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	repo := filepath.Join(a.folder, id+".git")
 	head := strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", "refs/syncfolder/log"))
 	tree := strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", head+"^{tree}"))
@@ -1948,7 +2118,7 @@ func TestStatus(t *testing.T) {
 	w.git(b.work, "push", "origin", "main:late")
 	w.sync(b.folder, a.folder)
 
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n" +
 		"as of the last fetch or push; git fetch origin updates it\n\n"
 	before := snapshot(t, a.work) + snapshot(t, a.folder)
@@ -2018,14 +2188,14 @@ func TestStatus(t *testing.T) {
 		t.Errorf("failed --status changed the local config:\n%s\nvs\n%s", beforeMissing, after)
 	}
 
-	// An invalid checkout ID is reported and not replaced.
+	// An invalid syncfolderid is reported and not replaced.
 	d := w.machine("d")
 	d.init(w, sha1)
 	w.git(d.work, "config", "remote.origin.syncfolderid", "bad")
 	beforeInvalid := w.localConfig(d.work)
 	if out, err := w.run(d.work, "git-remote-syncfolder", "--status", "origin"); err == nil ||
-		!strings.Contains(out, "invalid checkout ID") {
-		t.Fatalf("status with an invalid checkout ID: %v, %s", err, out)
+		!strings.Contains(out, "invalid syncfolderid") {
+		t.Fatalf("status with an invalid syncfolderid: %v, %s", err, out)
 	}
 	if after := w.localConfig(d.work); after != beforeInvalid {
 		t.Errorf("failed --status changed the local config:\n%s\nvs\n%s", beforeInvalid, after)
@@ -2161,7 +2331,7 @@ func TestStatusRelativeURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	header := "origin  syncfolder::../folder  (this checkout: " + id[:7] + "..)\n" +
 		"as of the last fetch or push; git fetch origin updates it\n\n"
 	if !strings.HasPrefix(out, header) {
@@ -2186,7 +2356,7 @@ func TestStatusInsteadOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n" +
 		"as of the last fetch or push; git fetch origin updates it\n\n"
 	if !strings.HasPrefix(out, header) {
@@ -2205,7 +2375,7 @@ func TestStatusMissingFolder(t *testing.T) {
 	a := w.machine("a")
 	a.init(w, sha1)
 	w.pushCommit(a, "x")
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	beforeMissingFolder := w.localConfig(a.work)
 	if err := os.RemoveAll(a.folder); err != nil {
 		t.Fatal(err)

@@ -43,11 +43,8 @@ func findRemote(args []string) (cachedRemote, []string, error) {
 	} else if r.name, err = onlySyncfolderRemote(repo); err != nil {
 		return cachedRemote{}, nil, err
 	}
-	if r.url, r.id, err = syncfolderRemote(repo, r.name); err != nil {
-		return cachedRemote{}, nil, err
-	}
-	gitDir, err := repo.Run("rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
+	var gitDir string
+	if r.url, r.id, gitDir, err = syncfolderRemote(repo, r.name); err != nil {
 		return cachedRemote{}, nil, err
 	}
 	r.cache = filepath.Join(gitDir, "syncfolder", r.id)

@@ -176,22 +176,27 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 	}
 }
 
-// syncfolderRemote returns the URL and checkout ID of a syncfolder remote of
-// the checkout, or why it has none.
-func syncfolderRemote(repo git.Repo, remote string) (url, id string, err error) {
+// syncfolderRemote returns the URL, effective checkout ID and Git common dir
+// of a syncfolder remote of the checkout, or why it has none.
+func syncfolderRemote(repo git.Repo, remote string) (url, id, gitDir string, err error) {
 	url, err = repo.Run("remote", "get-url", remote)
 	if err != nil {
-		return "", "", fmt.Errorf("remote %q is not a syncfolder remote", remote)
+		return "", "", "", fmt.Errorf("remote %q is not a syncfolder remote", remote)
 	}
 	if !strings.HasPrefix(url, "syncfolder::") {
-		return "", "", fmt.Errorf("remote %q has URL %q, not a syncfolder:: URL", remote, url)
+		return "", "", "", fmt.Errorf("remote %q has URL %q, not a syncfolder:: URL", remote, url)
 	}
-	if id, err = repo.Run("config", "remote."+remote+".syncfolderid"); err != nil || id == "" {
-		return "", "", fmt.Errorf("remote %q has no checkout ID; fetch or push from this checkout first", remote)
-	} else if !folder.ValidID(id) {
-		return "", "", fmt.Errorf("remote %q has an invalid checkout ID; fetch or push from this checkout to replace it", remote)
+	seed, err := repo.Run("config", "remote."+remote+".syncfolderid")
+	if err != nil || seed == "" {
+		return "", "", "", fmt.Errorf("remote %q has no checkout ID; fetch or push from this checkout first", remote)
 	}
-	return url, id, nil
+	if !folder.ValidID(seed) {
+		return "", "", "", fmt.Errorf("remote %q has an invalid syncfolderid; fetch or push from this checkout to replace it", remote)
+	}
+	if gitDir, err = repo.Run("rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
+		return "", "", "", err
+	}
+	return url, CheckoutID(seed, gitDir), gitDir, nil
 }
 
 // findCheckout finds the checkout as Git sets it up for a helper, without

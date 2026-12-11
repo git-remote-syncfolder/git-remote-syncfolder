@@ -17,8 +17,9 @@ objects/pack/                              shared objects
 
 - The first push creates the folder.
   An existing folder without a marker is rejected, even an empty one.
-- A checkout ID is 32 random hex characters.
-  It is stored in the local `remote.{name}.syncfolderid` config.
+- A checkout ID is 32 hex characters: a hash of a random seed, the machine and the checkout's Git directory.
+  The seed is stored in the local `remote.{name}.syncfolderid` config.
+  The machine is its machine ID, or else its hostname; the machine ID is never stored or shown.
 - Objects go into new pack files.
   A pack's name is its content hash, so packs never conflict.
 - Each checkout repo uses the shared objects via `alternates`.
@@ -170,6 +171,10 @@ Without a usable `HEAD`, the cache points it at `main`, or else at the first bra
 
 ## Copied checkouts
 
-A copied working directory shares the checkout ID.
+A checkout moved or copied to another path or machine gets a new ID at once, before it writes to the folder.
+So each `{checkout ID}.git` keeps a single writer.
+
+A copy at the same path with the same machine ID, such as in a cloned VM, keeps the ID.
 The helper notices when the folder's log does not descend from `refs/syncfolder/self`, its own last log.
 The next push then takes a new ID and pushes the lost changes again.
+This works per ID: changes lost before the checkout's ID changes are not pushed again.

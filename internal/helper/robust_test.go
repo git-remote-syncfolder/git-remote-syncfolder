@@ -160,9 +160,9 @@ func TestRobustStaleTmpRefCleanedUp(t *testing.T) {
 	}
 }
 
-// TestRobustFailedSplitPushKeepsID: a copied checkout picks a new ID for the
-// re-push, but stores it only once the push is recorded, so a failed push keeps
-// the old ID and the retry detects the split again.
+// TestRobustFailedSplitPushKeepsID: a copy at the same location picks a new ID
+// for the re-push, but stores it only once the push is recorded, so a failed
+// push keeps the old ID and the retry detects the split again.
 func TestRobustFailedSplitPushKeepsID(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -170,22 +170,33 @@ func TestRobustFailedSplitPushKeepsID(t *testing.T) {
 	}
 	root := isolate(t)
 	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
-	a := newCheckout(t, filepath.Join(root, "a"), string(f1))
+	dir := filepath.Join(root, "a")
+	a := newCheckout(t, dir, string(f1))
 	a.commit("x")
 	a.mustPush(branch("main"))
 	id := a.id()
 
-	copyTree(t, a.dir, filepath.Join(root, "a2"))
+	held := filepath.Join(root, "held")
+	copyTree(t, dir, held)
 	copyTree(t, string(f1), string(f2))
-	a2 := checkout{t: t, dir: filepath.Join(root, "a2"), folder: string(f2)}
-	gitIn(t, a2.dir, "remote", "set-url", "origin", "syncfolder::"+string(f2))
+	gitIn(t, held, "remote", "set-url", "origin", "syncfolder::"+string(f2))
 	y := a.commit("y")
 	a.mustPush(branch("main"))
+
+	// Put the copy at dir, as the other machine of a cloned pair has it.
+	orig := filepath.Join(root, "orig")
+	if err := os.Rename(dir, orig); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(held, dir); err != nil {
+		t.Fatal(err)
+	}
+	a2 := checkout{t: t, dir: dir, folder: string(f2)}
 	a2.commit("z")
 	a2.mustPush(branch("main"))
 
-	// The sync tool lets a's copy of the shared checkout repo win: a2 lost its
-	// push and must re-push it under a new ID.
+	// The sync tool lets the original's copy of the shared checkout repo win:
+	// a2 lost its push and must re-push it under a new ID.
 	os.RemoveAll(f2.Path(id + ".git"))
 	copyTree(t, f1.Path(id+".git"), f2.Path(id+".git"))
 	copyTree(t, f1.Path("objects"), f2.Path("objects"))

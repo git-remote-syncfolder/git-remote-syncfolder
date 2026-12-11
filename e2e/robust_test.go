@@ -94,7 +94,7 @@ func TestRobustUploadPackHoldsCacheLock(t *testing.T) {
 	a := w.machine("a")
 	a.init(w, sha1)
 	w.pushCommit(a, "x")
-	cache := filepath.Join(a.work, ".git", "syncfolder", w.cfg(a, "remote.origin.syncfolderid"))
+	cache := filepath.Join(a.work, ".git", "syncfolder", w.id(a))
 
 	cmd := exec.Command("git-remote-syncfolder", "origin", "syncfolder::"+a.folder)
 	cmd.Dir = a.work

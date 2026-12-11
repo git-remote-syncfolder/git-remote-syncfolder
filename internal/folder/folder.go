@@ -30,7 +30,7 @@ var (
 	checkoutID       = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
-// ValidID reports whether id is a checkout ID.
+// ValidID reports whether id is a checkout ID or seed.
 func ValidID(id string) bool { return checkoutID.MatchString(id) }
 
 // Path joins elem to the folder's path.

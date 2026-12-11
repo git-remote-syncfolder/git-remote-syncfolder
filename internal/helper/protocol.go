@@ -122,12 +122,12 @@ func newHelper(work git.Repo, stderr io.Writer, remote, url string) (*helper, er
 	if _, err := work.Run("config", "remote."+remote+".url"); err != nil {
 		return h, nil
 	}
-	if id, _ := work.Run("config", "remote."+remote+".syncfolderid"); id != "" {
-		if folder.ValidID(id) {
-			h.self = id
+	if seed, _ := work.Run("config", "remote."+remote+".syncfolderid"); seed != "" {
+		if folder.ValidID(seed) {
+			h.self = CheckoutID(seed, h.gitDir)
 			return h, nil
 		}
-		h.warn("remote.%s has an invalid syncfolderid %q; assigning a new one", remote, id)
+		h.warn("remote.%s has an invalid syncfolderid %q; assigning a new one", remote, seed)
 	}
 	if _, err := work.Run("config", "remote."+remote+".prune", "true"); err != nil {
 		return nil, err
@@ -151,17 +151,17 @@ func folderPath(base, url string) (string, error) {
 	return filepath.Abs(url)
 }
 
-// newID gives the checkout a new random ID.
+// newID gives the checkout a new random seed and ID.
 func (h *helper) newID() error {
-	id, err := randomID()
+	seed, err := randomSeed()
 	if err != nil {
 		return err
 	}
-	return h.setID(id)
+	return h.setID(seed)
 }
 
-// randomID returns a new random checkout ID.
-func randomID() (string, error) {
+// randomSeed returns a new random seed.
+func randomSeed() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -169,10 +169,10 @@ func randomID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// setID stores id as the checkout's ID.
-func (h *helper) setID(id string) error {
-	h.self = id
-	_, err := h.work.Run("config", "remote."+h.remote+".syncfolderid", id)
+// setID stores seed and sets the checkout ID derived from it.
+func (h *helper) setID(seed string) error {
+	h.self = CheckoutID(seed, h.gitDir)
+	_, err := h.work.Run("config", "remote."+h.remote+".syncfolderid", seed)
 	return err
 }
 

@@ -120,6 +120,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	}
 	ev := eventlog.Event{Checkout: h.self, Date: time.Now().Unix()}
 	ownTip := h.st.ownTip
+	seed := ""
 	if h.st.split {
 		// A copy re-pushes the changes it lost under a new ID; like concurrent
 		// pushes, their clashes resolve by renaming.
@@ -134,9 +135,10 @@ func (h *helper) apply(specs []pushSpec) error {
 				}
 			}
 		}
-		if ev.Checkout, err = randomID(); err != nil {
+		if seed, err = randomSeed(); err != nil {
 			return err
 		}
+		ev.Checkout = CheckoutID(seed, h.gitDir)
 		ownTip = ""
 	}
 	for _, ch := range changes {
@@ -172,7 +174,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	if h.dryRun {
 		return nil
 	}
-	return h.record(c, format, ownTip, ev, post)
+	return h.record(c, format, ownTip, seed, ev, post)
 }
 
 // changesFor turns the specs into one change per ref, with each spec's
@@ -249,11 +251,11 @@ func change(changes map[eventlog.RefName]*eventlog.Change, ref eventlog.RefName)
 }
 
 // record writes the accepted event with its view post, takes a copied
-// checkout's new ID once that succeeded, and refreshes the cache.
-func (h *helper) record(c git.Repo, format, ownTip string, ev eventlog.Event, post eventlog.View) error {
+// checkout's new seed once that succeeded, and refreshes the cache.
+func (h *helper) record(c git.Repo, format, ownTip, seed string, ev eventlog.Event, post eventlog.View) error {
 	old := h.self
 	if h.st.split {
-		// The new ID names the checkout repo that write creates, but it is
+		// The new ID names the checkout repo that write creates, but its seed is
 		// stored only once the push is recorded, so a failure keeps the old one.
 		h.self = ev.Checkout
 	}
@@ -262,7 +264,7 @@ func (h *helper) record(c git.Repo, format, ownTip string, ev eventlog.Event, po
 		return err
 	}
 	if h.st.split {
-		if err := h.setID(h.self); err != nil {
+		if err := h.setID(seed); err != nil {
 			return err
 		}
 		h.c.lock.Close()

@@ -16,11 +16,11 @@ import (
 // logTip returns the tip of a checkout's push log in its folder replica, or ""
 // if it has not pushed yet.
 func (w *world) logTip(m *machine) string {
-	id, err := w.run(m.work, "git", "config", "--get", "remote.origin.syncfolderid")
-	if err != nil {
+	id := w.id(m)
+	if id == "" {
 		return ""
 	}
-	repo := filepath.Join(m.folder, strings.TrimSpace(id)+".git")
+	repo := filepath.Join(m.folder, id+".git")
 	if _, err := os.Stat(repo); err != nil {
 		return ""
 	}
@@ -29,14 +29,14 @@ func (w *world) logTip(m *machine) string {
 
 // logMessage returns a checkout's newest push record.
 func (w *world) logMessage(m *machine) string {
-	repo := filepath.Join(m.folder, w.cfg(m, "remote.origin.syncfolderid")+".git")
+	repo := filepath.Join(m.folder, w.id(m)+".git")
 	return w.git("", "--git-dir="+repo, "log", "-1", "--format=%B", "refs/syncfolder/log")
 }
 
 // replaceLog replaces a checkout's push log with one event, for seeding old
 // states.
 func (w *world) replaceLog(m *machine, msg string) {
-	repo := filepath.Join(m.folder, w.cfg(m, "remote.origin.syncfolderid")+".git")
+	repo := filepath.Join(m.folder, w.id(m)+".git")
 	tree := strings.TrimSpace(w.git("", "--git-dir="+repo, "mktree"))
 	commit := strings.TrimSpace(w.git("", "--git-dir="+repo, "commit-tree", tree, "-m", msg))
 	w.git("", "--git-dir="+repo, "update-ref", "refs/syncfolder/log", commit)
@@ -44,7 +44,7 @@ func (w *world) replaceLog(m *machine, msg string) {
 
 // folderHEAD returns the HEAD of a checkout's repo in a folder replica.
 func (w *world) folderHEAD(m *machine) string {
-	repo := filepath.Join(m.folder, w.cfg(m, "remote.origin.syncfolderid")+".git")
+	repo := filepath.Join(m.folder, w.id(m)+".git")
 	b, err := os.ReadFile(filepath.Join(repo, "HEAD"))
 	if err != nil {
 		w.t.Fatal(err)
@@ -708,7 +708,7 @@ func setupRenamed(t *testing.T, older, newer string) (w *world, c *machine, x, i
 	time.Sleep(1100 * time.Millisecond)
 	w.git(b.work, "push", "origin", x+":refs/heads/"+newer)
 	w.syncBoth(a.folder, b.folder)
-	idA = w.cfg(a, "remote.origin.syncfolderid")
+	idA = w.id(a)
 	w.sync(a.folder, c.folder)
 	c.clone(w)
 	refs := w.lsRemote("", "syncfolder::"+c.folder)
@@ -1138,7 +1138,7 @@ func TestCheckoutPackDeletionBeforeMergedPack(t *testing.T) {
 	a.init(w, sha1)
 	b.init(w, sha1)
 	w.pushCommit(a, "base")
-	id := w.cfg(a, "remote.origin.syncfolderid")
+	id := w.id(a)
 	w.sync(a.folder, b.folder)
 	w.git(b.work, "fetch", "origin")
 

@@ -72,7 +72,12 @@ func (c checkout) commit(msg string) string {
 	return gitIn(c.t, c.dir, "rev-parse", "HEAD")
 }
 
-func (c checkout) id() string { return gitIn(c.t, c.dir, "config", "remote.origin.syncfolderid") }
+// id returns the checkout's effective ID.
+func (c checkout) id() string {
+	seed := gitIn(c.t, c.dir, "config", "remote.origin.syncfolderid")
+	dir := gitIn(c.t, c.dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	return CheckoutID(seed, dir)
+}
 
 // work is the checkout's repo as Git sets it up for a helper, with the process
 // environment at the time of the call.
@@ -476,25 +481,41 @@ func TestPushRefusals(t *testing.T) {
 	}
 }
 
+// TestCopiedCheckoutTakesNewID: a copy that keeps the same location, as a
+// cloned machine does, is noticed by split detection and takes a new ID.
 func TestCopiedCheckoutTakesNewID(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)
 	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
-	a := newCheckout(t, filepath.Join(root, "a"), string(f1))
+	dir := filepath.Join(root, "a")
+	a := newCheckout(t, dir, string(f1))
 	a.commit("x")
 	a.mustPush(branch("main"))
 	id := a.id()
 
-	copyTree(t, a.dir, filepath.Join(root, "a2"))
+	// Save a copy, then let the original push on. Both run at dir: a copy at
+	// another path would take a new ID at once, which split detection does not
+	// cover.
+	held := filepath.Join(root, "held")
+	copyTree(t, dir, held)
 	copyTree(t, string(f1), string(f2))
-	a2 := checkout{t: t, dir: filepath.Join(root, "a2"), folder: string(f2)}
-	gitIn(t, a2.dir, "remote", "set-url", "origin", "syncfolder::"+string(f2))
+	gitIn(t, held, "remote", "set-url", "origin", "syncfolder::"+string(f2))
 	y := a.commit("y")
 	a.mustPush(branch("main"))
+
+	// Put the copy at dir, as the other machine of a cloned pair has it.
+	orig := filepath.Join(root, "orig")
+	if err := os.Rename(dir, orig); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(held, dir); err != nil {
+		t.Fatal(err)
+	}
+	a2 := checkout{t: t, dir: dir, folder: string(f2)}
 	z := a2.commit("z")
 	a2.mustPush(branch("main"))
 
-	// The sync tool lets a's copy of the shared checkout repo win.
+	// The sync tool lets the original's copy of the checkout repo win.
 	os.RemoveAll(f2.Path(id + ".git"))
 	copyTree(t, f1.Path(id+".git"), f2.Path(id+".git"))
 	copyTree(t, f1.Path("objects"), f2.Path("objects"))
@@ -519,31 +540,38 @@ func TestCopiedCheckoutTakesNewID(t *testing.T) {
 	}
 }
 
-// TestCopiedCheckoutLostDeleteFreesName: a lost delete pushed again by a
-// copied checkout frees the name for the push that carries it.
+// TestCopiedCheckoutLostDeleteFreesName: a lost delete pushed again by a copy
+// at the same location frees the name for the push that carries it.
 func TestCopiedCheckoutLostDeleteFreesName(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)
 	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
-	a := newCheckout(t, filepath.Join(root, "a"), string(f1))
+	dir := filepath.Join(root, "a")
+	a := newCheckout(t, dir, string(f1))
 	x := a.commit("x")
 	a.mustPush(branch("main"))
 	gitIn(t, a.dir, "branch", "tmp/a", x)
 	a.mustPush(branch("tmp/a"))
 	id := a.id()
 
-	copyTree(t, a.dir, filepath.Join(root, "a2"))
+	held := filepath.Join(root, "held")
+	copyTree(t, dir, held)
 	copyTree(t, string(f1), string(f2))
-	a2 := checkout{t: t, dir: filepath.Join(root, "a2"), folder: string(f2)}
-	gitIn(t, a2.dir, "remote", "set-url", "origin", "syncfolder::"+string(f2))
+	gitIn(t, held, "remote", "set-url", "origin", "syncfolder::"+string(f2))
+	orig := filepath.Join(root, "orig")
+	if err := os.Rename(dir, orig); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(held, dir); err != nil {
+		t.Fatal(err)
+	}
+	a2 := checkout{t: t, dir: dir, folder: string(f2)}
 	a2.mustPush(pushSpec{"", "refs/heads/tmp/a"})
 
-	// The sync tool lets a's copy of the shared checkout repo win, losing the delete.
-	gitIn(t, a.dir, "branch", "other", x)
-	a.mustPush(branch("other"))
+	// The sync tool lets the original's older copy of the shared checkout repo
+	// win, losing the delete.
 	os.RemoveAll(f2.Path(id + ".git"))
 	copyTree(t, f1.Path(id+".git"), f2.Path(id+".git"))
-	copyTree(t, string(f1), string(f2))
 
 	a2.mustPush(pushSpec{"refs/heads/main", "refs/heads/tmp"})
 	refs := a2.list()
