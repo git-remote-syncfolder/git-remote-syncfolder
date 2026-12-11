@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // pack is a complete pack in the store with its raw, strictly ascending IDs.
@@ -25,7 +26,12 @@ type pack struct {
 	ids     []byte
 	hashLen int
 	size    int64
+	mtime   time.Time
 }
+
+// packExpire is how old a pack must be to cover a deletion, so that a pack
+// this machine wrote has likely uploaded before the deletions it allows.
+const packExpire = 24 * time.Hour
 
 // count returns the number of objects in the pack.
 func (p pack) count() int { return len(p.ids) / p.hashLen }
@@ -144,7 +150,7 @@ func (f Folder) readPack(name string, hashLen int, newHash func() hash.Hash) (pa
 	if _, err := file.ReadAt(trailer, info.Size()-int64(hashLen)); err != nil || !bytes.Equal(trailer, index.packSum) {
 		return pack{}, false
 	}
-	return pack{name: name, ids: index.ids, hashLen: hashLen, size: info.Size()}, true
+	return pack{name: name, ids: index.ids, hashLen: hashLen, size: info.Size(), mtime: info.ModTime()}, true
 }
 
 // verifyPack reports whether the pack's content hashes to its trailer, which
@@ -220,21 +226,26 @@ func compareRank(a, b pack) int {
 	return cmp.Or(cmp.Compare(b.count(), a.count()), strings.Compare(a.name, b.name))
 }
 
-// deletable reports which packs another earlier-ranked pack holds completely,
-// with the pack that covers each.
-func deletable(packs []pack) map[string]pack {
+// deletable reports which packs an earlier-ranked pack holds completely, and
+// those of them that may go at now, each with its earliest-ranked cover that
+// is at least packExpire old.
+func deletable(packs []pack, now time.Time) (covered map[string]bool, del map[string]pack) {
 	ordered := slices.Clone(packs)
 	slices.SortFunc(ordered, compareRank)
-	del := map[string]pack{}
+	covered, del = map[string]bool{}, map[string]pack{}
 	for i, p := range ordered {
 		for _, y := range ordered[:i] {
-			if covers(y, p) {
+			if !covers(y, p) {
+				continue
+			}
+			covered[p.name] = true
+			if now.Sub(y.mtime) >= packExpire {
 				del[p.name] = y
 				break
 			}
 		}
 	}
-	return del
+	return covered, del
 }
 
 // covers reports whether the strictly ascending IDs in larger hold every ID in
@@ -281,9 +292,9 @@ func tierMerge(packs []pack) []pack {
 	return nil
 }
 
-// Compact deletes packs whose objects another pack holds, then merges the
-// lowest size tier with at least eight packs. It never deletes an object and
-// keeps no state.
+// Compact deletes packs whose objects another pack at least packExpire old
+// holds, then merges the lowest size tier with at least eight packs that no
+// other pack holds. It never deletes an object and keeps no state.
 func (f Folder) Compact(id, format string) error {
 	hashLen, newHash, err := hashFormat(format)
 	if err != nil {
@@ -302,15 +313,16 @@ func (f Folder) Compact(id, format string) error {
 		}
 		return ok
 	}
+	now := time.Now()
 	for {
 		byName := make(map[string]pack, len(packs))
 		for _, p := range packs {
 			byName[p.name] = p
 		}
-		del := deletable(packs)
+		covered, del := deletable(packs, now)
 		var kept []pack
 		for _, p := range packs {
-			if _, deleted := del[p.name]; !deleted {
+			if !covered[p.name] {
 				kept = append(kept, p)
 			}
 		}

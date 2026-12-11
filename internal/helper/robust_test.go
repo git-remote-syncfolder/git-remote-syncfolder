@@ -57,6 +57,9 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 		if out.Len() != 0 {
 			t.Fatalf("list %q advertised %q", arg, out.String())
 		}
+		if err == nil || strings.Count(err.Error(), lostHint) != 1 || !strings.HasSuffix(err.Error(), lostHint) {
+			t.Fatalf("list %q: %v, want the hint once, last", arg, err)
+		}
 		for ref, line := range missing {
 			if err == nil || !strings.Contains(err.Error(), line) {
 				t.Fatalf("list %q: %v, want %q", arg, err, line)
@@ -78,6 +81,9 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 		if strings.Count(buf.String(), line) != 1 {
 			t.Fatalf("readView warnings %q lack %q once", buf.String(), line)
 		}
+	}
+	if !strings.HasSuffix(buf.String(), lostHint+"\n") || strings.Count(buf.String(), lostHint) != 1 {
+		t.Fatalf("readView warnings %q lack the hint once, last", buf.String())
 	}
 
 	// The view keeps its refs, even though their objects are absent.
@@ -245,8 +251,8 @@ func TestIncompleteOnlyNeededRefs(t *testing.T) {
 	if err := st.incomplete(false); err != nil {
 		t.Fatalf("fetch blocked by a dropped ref: %v", err)
 	}
-	if err := st.incomplete(true); err == nil || err.Error() != "b/b: missing" {
-		t.Fatalf("push = %v, want b/b: missing", err)
+	if err := st.incomplete(true); err == nil || err.Error() != "b/b: missing\n"+lostHint {
+		t.Fatalf("push = %v, want b/b: missing and the hint", err)
 	}
 }
 

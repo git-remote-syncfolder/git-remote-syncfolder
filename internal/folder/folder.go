@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
@@ -210,10 +211,21 @@ func RemoveLocks(dir string) error {
 // staging the files in dir; g must reach all objects. An empty pack, as a
 // delete push has, is dropped.
 func (f Folder) WritePack(g git.Repo, dir, revs string) error {
+	return f.writePack(g, dir, revs, "--revs")
+}
+
+// WriteObjects packs the listed object IDs, one per line, like WritePack.
+func (f Folder) WriteObjects(g git.Repo, dir, ids string) error {
+	return f.writePack(g, dir, ids)
+}
+
+// writePack runs pack-objects with input and extra options, then stores the pack.
+func (f Folder) writePack(g git.Repo, dir, input string, options ...string) error {
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return err
 	}
-	hash, err := g.Pipe(revs, "-c", "pack.writeReverseIndex=true", "pack-objects", "--revs", "-q", filepath.Join(dir, "pack"))
+	args := append([]string{"-c", "pack.writeReverseIndex=true", "pack-objects", "-q"}, options...)
+	hash, err := g.Pipe(input, append(args, filepath.Join(dir, "pack"))...)
 	if err != nil {
 		return err
 	}
@@ -222,7 +234,8 @@ func (f Folder) WritePack(g git.Repo, dir, revs string) error {
 
 // storePack moves a staged pack into the store, the index last. An existing
 // copy is kept only if it is complete and content-verified; a staged file it
-// lacks is still moved in.
+// lacks is still moved in. A moved pack file is dated now, as its age is the
+// time it had to upload, even if a failed store left it staged long ago.
 func (f Folder) storePack(dir, hash string) error {
 	empty, err := packEmpty(filepath.Join(dir, "pack-"+hash+".pack"))
 	if err != nil {
@@ -253,6 +266,12 @@ func (f Folder) storePack(dir, hash string) error {
 				return err
 			}
 			continue
+		}
+		if ext == ".pack" {
+			// Best effort: some mounts refuse; only a long-staged pack then
+			// enters with its old time.
+			now := time.Now()
+			_ = os.Chtimes(src, now, now)
 		}
 		if err := os.Rename(src, dst); err != nil {
 			return err

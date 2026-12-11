@@ -46,6 +46,11 @@ type state struct {
 	missing map[eventlog.RefName]string
 }
 
+// lostHint follows the refs whose objects have not synced yet: if a machine is
+// lost before its pack uploads, the message only clears after a repair.
+const lostHint = "if this persists once the sync tool is up to date, the objects are gone from the folder: " +
+	"push from a checkout that has them, or restore their packs from the sync tool's version history"
+
 // incomplete reports the refs whose objects have not synced yet among those a
 // fetch advertises, or with forPush those Git checks a push against.
 func (st *state) incomplete(forPush bool) error {
@@ -63,7 +68,7 @@ func (st *state) incomplete(forPush bool) error {
 		return nil
 	}
 	slices.Sort(lines)
-	return errors.New(strings.Join(lines, "\n"))
+	return errors.New(strings.Join(append(lines, lostHint), "\n"))
 }
 
 // openCache locks the cache at dir, creating or resetting it to format.
@@ -353,10 +358,22 @@ func (c *cache) accept(id string, logs map[string][]eventlog.Event) (string, err
 	if err != nil {
 		return "", err
 	}
-	in := revs("", evs)
+	var known []eventlog.Event
 	for _, evs := range logs {
-		in += revs("^", evs)
+		known = append(known, evs...)
 	}
+	// Only values not accepted before need their objects; the repair handles
+	// accepted ones that went missing.
+	old := kept(known)
+	have, err := present(c.Repo, old)
+	if err != nil {
+		return "", err
+	}
+	fresh := slices.DeleteFunc(kept(evs), func(id string) bool {
+		_, found := slices.BinarySearch(old, id)
+		return found
+	})
+	in := asLines(fresh) + negated(have)
 	if _, err := c.Pipe(in, "rev-list", "--objects", "--quiet", "--stdin"); err != nil {
 		return "", fmt.Errorf("objects not (yet) complete: %w", err)
 	}
@@ -574,15 +591,32 @@ func abbrev(oid string) string {
 	return oid
 }
 
-// revs lists the object values of evs as rev-list input lines with a prefix.
-func revs(prefix string, evs []eventlog.Event) string {
+// revs lists the object values of evs as rev-list input lines.
+func revs(evs []eventlog.Event) string {
 	var b strings.Builder
 	for _, ev := range evs {
 		for _, ch := range ev.Changes {
 			if oid, ok := ch.Value.OID(); ok {
-				b.WriteString(prefix + oid.String() + "\n")
+				b.WriteString(oid.String() + "\n")
 			}
 		}
+	}
+	return b.String()
+}
+
+// kept returns the distinct values of the accepted events evs whose objects,
+// with everything they reach, the store must keep: all of them, replaced ones
+// included, as nothing deletes objects. Accepting a log, writing a push, the
+// repair and the fetch hint all rely on this one definition.
+func kept(evs []eventlog.Event) []string {
+	return slices.Compact(slices.Sorted(slices.Values(strings.Fields(revs(evs)))))
+}
+
+// negated lists ids as rev-list input lines that exclude them.
+func negated(ids []string) string {
+	var b strings.Builder
+	for _, id := range ids {
+		b.WriteString("^" + id + "\n")
 	}
 	return b.String()
 }

@@ -49,26 +49,42 @@ Until then, it keeps using the last complete one.
 A folder log whose commits have not all synced yet does not mean the folder was replaced.
 Only a missing log, or a complete one without the cached log, resets the cache.
 If objects of an accepted log go missing, the helper keeps the refs.
-Until they are back, a fetch or push that needs them fails, naming each ref.
+Until they are back, a fetch, or a push that cannot restore them, fails, naming each ref.
+
+Since a log is accepted only with all its objects, a missing one was deleted, not delayed;
+at most a pack holding it is late, and restoring it only adds a duplicate.
+So each push, even a dry run, first checks the accepted logs' values and, in one commit walk, the commits below them,
+and puts what its local repo has of the missing objects back as a new pack
+(with Git before 2.43, only if it has every missing commit).
+Objects no checkout has can only come back from the sync tool's version history.
+Until then they block only what needs them: a new log is checked only for its new values,
+and a push excludes only values the store has.
+A fetch warns of missing values of accepted logs, which it may need, and names both repairs too.
 
 ## Combining packs
 
 A push writes one pack.
 After each push, a checkout combines the store's packs:
 
-- A pack is deleted if an earlier-ranked pack holds all its objects.
+- A pack is deleted if an earlier-ranked pack at least a day old holds all its objects.
   Packs rank by object count (most first), then by name.
   Every deletion has a complete, content-verified cover holding all its objects and ranking strictly earlier.
   So a deletion never loses an object, however stale the views were.
+- The day, by the cover's file modification time, lets a pack this machine wrote upload before the deletions it allows;
+  otherwise, losing the machine in between would lose objects that had already synced everywhere.
+  This is a heuristic, as time offline or asleep counts too.
+  If it fails, the next push of a checkout that has the objects restores them (see Partial sync).
 - Only a pack whose whole content hashes to its trailer may cover, be deleted or be merged.
 - Packs are grouped by file size in powers of 8.
-  The lowest group with at least eight packs is merged into one; a run merges at most one group.
-  A merged pack's inputs go only on the next run, giving peers a chance to get it first.
+  The lowest group with at least eight packs that no other pack holds is merged into one; a run merges at most one group.
+  So a merged pack's inputs stay for a day, but are not merged again.
   If the deletions reach a peer first, it keeps its earlier state or sees objects as not synced yet, until the merged pack arrives.
 - Packs still syncing, or otherwise incomplete, are never merged or deleted.
 
 No object is ever deleted, so unreachable objects stay.
-To drop them, push everything to a new folder.
+Accepting a log, writing a push and the repair with its hints rely on that:
+the store must keep everything any accepted entry reaches, replaced ones included.
+To drop unreachable objects, push everything to a new folder.
 
 ## Combining the logs
 

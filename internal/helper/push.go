@@ -372,7 +372,12 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, pos
 	if err := folder.RemoveLocks(own); err != nil {
 		return err
 	}
-	if err := h.f.WritePack(c, filepath.Join(own, "syncfolder"), revs("", []eventlog.Event{ev})+revs("^", h.st.events)); err != nil {
+	// The pack skips only what the store has, so it never relies on lost objects.
+	have, err := present(h.c.Repo, kept(h.st.events))
+	if err != nil {
+		return err
+	}
+	if err := h.f.WritePack(c, filepath.Join(own, "syncfolder"), revs([]eventlog.Event{ev})+negated(have)); err != nil {
 		return err
 	}
 	date := fmt.Sprintf("%d +0000", ev.Date)

@@ -77,6 +77,9 @@ func readView(dir string, stderr io.Writer) (eventlog.View, error) {
 	for _, line := range slices.Sorted(maps.Values(missing)) {
 		c.warn("%s", line)
 	}
+	if len(missing) > 0 {
+		c.warn("%s", lostHint)
+	}
 	return v, err
 }
 

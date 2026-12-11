@@ -44,7 +44,7 @@ func TestRobustMissingObjectsKeepRemoteBranches(t *testing.T) {
 	}
 	checkMissing := func(what, stderr string) {
 		t.Helper()
-		for _, want := range []string{missing("main", y), missing("feature", x)} {
+		for _, want := range []string{missing("main", y), missing("feature", x), lostHint} {
 			if !strings.Contains(stderr, want) {
 				t.Fatalf("%s without the shared objects does not report %q:\n%s", what, want, stderr)
 			}

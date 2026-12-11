@@ -198,10 +198,15 @@ func (h *helper) refresh() (err error) {
 
 // refreshComplete refreshes the cache and fails while an object a fetch, or
 // with forPush a push, needs has not synced yet, since Git could neither fetch
-// it nor check a push against it.
+// it nor check a push against it. A push first repairs lost objects.
 func (h *helper) refreshComplete(forPush bool) error {
 	if err := h.refresh(); err != nil {
 		return err
+	}
+	if forPush {
+		if err := h.repair(); err != nil {
+			h.warn("restoring lost objects failed: %v", err)
+		}
 	}
 	return h.st.incomplete(forPush)
 }
@@ -316,12 +321,18 @@ func (h *helper) option(arg string) string {
 // without a marker reads as an empty remote, with a warning, so a missing folder
 // can be cloned or added as a remote before its first push. The cache stays
 // locked while upload-pack runs, so no refresh resets it under the transfer.
+// Missing values of accepted pushes, which a transfer may need, are warned
+// with the hint first: Git ends the helper as soon as a transfer fails.
 func (h *helper) uploadPack(out *bufio.Writer) error {
 	if err := h.refreshComplete(false); err != nil {
 		return err
 	}
 	if err := h.warnMissingFolder(); err != nil {
 		return err
+	}
+	if gone, _ := absent(h.c.Repo, kept(h.st.events)); len(gone) > 0 {
+		h.warn("objects of earlier pushes have not synced yet")
+		h.warn("%s", lostHint)
 	}
 	fmt.Fprintln(out)
 	if err := out.Flush(); err != nil {

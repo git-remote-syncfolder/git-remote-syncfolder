@@ -2,7 +2,9 @@ package e2e_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math/bits"
 	"os"
@@ -669,6 +671,9 @@ func TestMissingObjectAbortsPush(t *testing.T) {
 	if !strings.Contains(out, "main: the objects of "+x[:7]+" have not synced yet") {
 		t.Fatalf("push error does not name the unsynced ref:\n%s", out)
 	}
+	if strings.Count(out, lostHint) != 1 {
+		t.Fatalf("push error lacks the hint for lost objects once:\n%s", out)
+	}
 	if w.logTip(b) != before {
 		t.Fatal("failed push recorded an event")
 	}
@@ -989,6 +994,10 @@ func TestImportIndexPackFailure(t *testing.T) {
 	}
 }
 
+// lostHint follows the refs whose objects have not synced yet.
+const lostHint = "if this persists once the sync tool is up to date, the objects are gone from the folder: " +
+	"push from a checkout that has them, or restore their packs from the sync tool's version history"
+
 // storePacks lists the pack file names in a folder replica's store.
 func storePacks(t *testing.T, folder string) []string {
 	t.Helper()
@@ -1019,8 +1028,21 @@ func storePackTiers(t *testing.T, folder string) map[int]int {
 
 func storePackCount(t *testing.T, folder string) int { return len(storePacks(t, folder)) }
 
+// ageStore backdates a folder replica's packs a year, well past the grace
+// after which a pack may cover a deletion.
+func ageStore(t *testing.T, folder string) {
+	t.Helper()
+	old := time.Now().AddDate(-1, 0, 0)
+	for _, name := range storePacks(t, folder) {
+		if err := os.Chtimes(filepath.Join(folder, "objects", "pack", name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // checkStore fails unless the store has about eight packs per size tier and
-// stays below Git's auto-pack limit; a merge's inputs linger until the next run.
+// stays below Git's auto-pack limit; with the store aged before each push, a
+// merge's inputs linger until the next run.
 func checkStore(t *testing.T, folder, when string) {
 	t.Helper()
 	for tier, n := range storePackTiers(t, folder) {
@@ -1045,6 +1067,7 @@ func TestManyPushesKeepPacksSmall(t *testing.T) {
 	merged, deleted := false, false
 	for i := range pushes {
 		before := storePacks(t, a.folder)
+		ageStore(t, a.folder)
 		last = w.pushCommit(a, fmt.Sprintf("c%d", i))
 		after := storePacks(t, a.folder)
 		added := 0
@@ -1078,6 +1101,7 @@ func TestManyPushesKeepPacksSmall(t *testing.T) {
 	}
 
 	// A later push still fetches into the existing checkout.
+	ageStore(t, a.folder)
 	next := w.pushCommit(a, "later")
 	w.sync(a.folder, b.folder)
 	w.git(b.work, "fetch", "origin")
@@ -1100,12 +1124,14 @@ func TestAlternatingPushesKeepPacksSmall(t *testing.T) {
 
 	const rounds = 10
 	for i := range rounds {
+		ageStore(t, a.folder)
 		w.pushCommit(a, fmt.Sprintf("a%d", i))
 		checkStore(t, a.folder, fmt.Sprintf("after a's push %d", i+1))
 		w.sync(a.folder, b.folder)
 		w.git(b.work, "fetch", "origin")
 		w.git(b.work, "merge", "--ff-only", "origin/main")
 
+		ageStore(t, b.folder)
 		w.pushCommit(b, fmt.Sprintf("b%d", i))
 		checkStore(t, b.folder, fmt.Sprintf("after b's push %d", i+1))
 		w.sync(b.folder, a.folder)
@@ -1209,6 +1235,246 @@ func TestCheckoutPackDeletionBeforeMergedPack(t *testing.T) {
 	}
 }
 
+// TestPushRestoresLostPacks: packs lost after the cache accepted their push
+// records, as when merge inputs are deleted and the merged pack never uploads,
+// come back with the next push of any checkout that has their objects.
+func TestPushRestoresLostPacks(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	var lost []string
+	var tip string
+	for i := range 3 {
+		before := storePacks(t, a.folder)
+		tip = w.pushCommit(a, fmt.Sprintf("c%d", i))
+		for _, name := range storePacks(t, a.folder) {
+			if i > 0 && !slices.Contains(before, name) {
+				lost = append(lost, name)
+			}
+		}
+	}
+	if len(lost) != 2 {
+		t.Fatalf("new packs of the last two pushes = %v, want two", lost)
+	}
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	// Everywhere, the tip and the history below it are gone; the first commit stays.
+	removeStorePacks(t, a.folder, lost)
+	removeStorePacks(t, b.folder, lost)
+
+	// B, which fetched everything, repairs the folder with a push of nothing new.
+	_, stderr, err := w.gitSplit(b.work, "push", "origin", "main")
+	if err != nil {
+		t.Fatalf("push after losing packs: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stderr, "restored") {
+		t.Fatalf("push did not report the repair:\n%s", stderr)
+	}
+	w.sync(b.folder, a.folder)
+	repo := filepath.Join(a.folder, w.id(a)+".git")
+	if out := w.git("", "--git-dir="+repo, "rev-list", "--objects", "--missing=print", tip); strings.Contains(out, "?") {
+		t.Fatalf("store still lacks objects:\n%s", out)
+	}
+	c := w.machine("c")
+	w.sync(a.folder, c.folder)
+	c.clone(w)
+	if got := strings.TrimSpace(w.git(c.work, "rev-list", "--count", "HEAD")); got != "3" {
+		t.Fatalf("clone has %s commits, want 3", got)
+	}
+}
+
+// removeStorePacks deletes the named packs from a folder replica's store.
+func removeStorePacks(t *testing.T, folder string, names []string) {
+	t.Helper()
+	for _, name := range names {
+		base := filepath.Join(folder, "objects", "pack", strings.TrimSuffix(name, ".pack"))
+		for _, ext := range []string{".idx", ".rev", ".pack"} {
+			if err := os.Remove(base + ext); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// storeHas reports whether a folder replica's store holds the object.
+func (w *world) storeHas(m *machine, folder, oid string) bool {
+	_, err := w.run("", "git", "--git-dir="+filepath.Join(folder, w.id(m)+".git"), "cat-file", "-e", oid)
+	return err == nil
+}
+
+// TestPushDoesNotUploadUnsyncedObjects: objects of a push record the cache
+// has not accepted yet are still syncing, not lost, so a push does not upload
+// them even when its repo has them, nor while it repairs a real loss.
+func TestPushDoesNotUploadUnsyncedObjects(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	accepted := storePacks(t, b.folder)
+	y := w.pushCommit(a, "y")
+	// B gets A's record but not its pack, and y from A directly.
+	syncTree(t, a.folder, b.folder, func(rel string) bool { return !strings.HasPrefix(rel, "objects/") }, nil)
+	w.git(b.work, "fetch", "-q", a.work, "main")
+
+	w.git(b.work, "checkout", "-q", "-b", "other")
+	w.commit(b, "z")
+	_, stderr, err := w.gitSplit(b.work, "push", "origin", "other")
+	if err != nil {
+		t.Fatalf("push: %v\n%s", err, stderr)
+	}
+	if strings.Contains(stderr, "restored") || w.storeHas(b, b.folder, y) {
+		t.Fatalf("push uploaded %s, which was only syncing:\n%s", y[:7], stderr)
+	}
+
+	// A real loss of x is repaired without y.
+	removeStorePacks(t, b.folder, accepted)
+	w.commit(b, "z2")
+	_, stderr, err = w.gitSplit(b.work, "push", "origin", "other")
+	if err != nil {
+		t.Fatalf("push: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stderr, "restored") || !w.storeHas(b, b.folder, x) {
+		t.Fatalf("push did not restore %s:\n%s", x[:7], stderr)
+	}
+	if w.storeHas(b, b.folder, y) {
+		t.Fatalf("the repair uploaded %s, which was only syncing", y[:7])
+	}
+}
+
+// TestFetchOfLostHistoryHints: a fetch that fails on history lost below a
+// present tip names the repair.
+func TestFetchOfLostHistoryHints(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	before := storePacks(t, a.folder)
+	w.pushCommit(a, "y")
+	var lost []string
+	for _, name := range storePacks(t, a.folder) {
+		if !slices.Contains(before, name) {
+			lost = append(lost, name)
+		}
+	}
+	w.pushCommit(a, "z")
+	w.sync(a.folder, b.folder)
+	w.git(b.work, "ls-remote", "origin") // B accepts y and z without fetching them.
+	removeStorePacks(t, b.folder, lost)
+
+	_, stderr, err := w.gitSplit(b.work, "fetch", "origin")
+	if err == nil {
+		t.Fatalf("fetch succeeded with y lost:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "upload-pack") || strings.Contains(stderr, ": the objects of ") {
+		t.Fatalf("fetch did not fail in the transfer:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "objects of earlier pushes have not synced yet") || strings.Count(stderr, lostHint) != 1 {
+		t.Fatalf("fetch does not warn of y with the hint once:\n%s", stderr)
+	}
+}
+
+// TestPushRestoresCommitBelowValues: a lost commit that is no pushed value,
+// below values still present, is found by the history walk and restored.
+func TestPushRestoresCommitBelowValues(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	y1 := w.commit(a, "y1")
+	y2 := w.pushCommit(a, "y2")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	// Replace the store's packs with one that lacks only y1.
+	old := storePacks(t, b.folder)
+	w.git(b.work, "rev-parse", "--verify", y1) // B has y1 to restore it.
+	script := fmt.Sprintf("git rev-list --objects --no-object-names %s | grep -v %s | git pack-objects -q %s",
+		y2, y1, filepath.Join(b.folder, "objects", "pack", "pack"))
+	if out, err := w.run(b.work, "sh", "-c", script); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	removeStorePacks(t, b.folder, old)
+	if w.storeHas(a, b.folder, y1) || !w.storeHas(a, b.folder, y2) {
+		t.Fatal("the store should hold y2 but not y1")
+	}
+
+	_, stderr, err := w.gitSplit(b.work, "push", "origin", "main")
+	if err != nil {
+		t.Fatalf("push: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stderr, "restored 1 lost object(s)") || !w.storeHas(a, b.folder, y1) {
+		t.Fatalf("push did not restore %s:\n%s", y1[:7], stderr)
+	}
+}
+
+// TestValueLostForGoodBlocksOnlyItself: a replaced value that no checkout has
+// any more does not block later pushes or their acceptance elsewhere.
+func TestValueLostForGoodBlocksOnlyItself(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "x")
+	lost := storePacks(t, a.folder)
+	x := w.revParse(a.work, "HEAD")
+	w.git(a.work, "commit", "-q", "--amend", "-m", "x2")
+	w.git(a.work, "push", "-q", "-f", "origin", "main")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	// x goes everywhere; the objects x2 shares with it stay in A's repo.
+	w.git(a.work, "reflog", "expire", "--expire=now", "--all")
+	w.git(a.work, "gc", "-q", "--prune=now")
+	if _, err := w.run(a.work, "git", "cat-file", "-e", x); err == nil {
+		t.Fatal("A still has x")
+	}
+	removeStorePacks(t, a.folder, lost)
+	removeStorePacks(t, b.folder, lost)
+
+	y := w.pushCommit(a, "y")
+	w.sync(a.folder, b.folder)
+	w.git(b.work, "fetch", "-q", "origin")
+	if got := w.revParse(b.work, "origin/main"); got != y {
+		t.Fatalf("origin/main = %s, want %s", got, y)
+	}
+}
+
+// TestPushRestoresWhatItHas: a push restores the lost objects its repo has;
+// the others stay missing and keep the hint.
+func TestPushRestoresWhatItHas(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	w.git(a.work, "checkout", "-q", "-b", "side")
+	y := w.commit(a, "y")
+	w.git(a.work, "push", "-q", "origin", "side")
+	w.sync(a.folder, b.folder)
+	w.git(b.work, "ls-remote", "origin") // B accepts y's record without fetching y.
+
+	removeStorePacks(t, b.folder, storePacks(t, b.folder))
+	_, stderr, err := w.gitSplit(b.work, "push", "origin", "main")
+	if err == nil {
+		t.Fatalf("push succeeded with %s lost:\n%s", y[:7], stderr)
+	}
+	if !strings.Contains(stderr, "restored") || !w.storeHas(b, b.folder, x) {
+		t.Fatalf("push did not restore %s:\n%s", x[:7], stderr)
+	}
+	if !strings.Contains(stderr, "side: the objects of "+y[:7]+" have not synced yet") || !strings.Contains(stderr, lostHint) {
+		t.Fatalf("push does not report %s as missing with the hint:\n%s", y[:7], stderr)
+	}
+}
+
 // TestDeletionBeforeMergedPack delivers a peer's pack deletions before the
 // merged pack that holds those objects, then the rest.
 func TestDeletionBeforeMergedPack(t *testing.T) {
@@ -1227,6 +1493,7 @@ func TestDeletionBeforeMergedPack(t *testing.T) {
 	var last string
 	const pushes = 24
 	for i := range pushes {
+		ageStore(t, a.folder)
 		last = w.pushCommit(a, fmt.Sprintf("c%d", i))
 		if i == 7 {
 			w.sync(a.folder, b.folder)

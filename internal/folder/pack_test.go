@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
@@ -122,6 +123,16 @@ func (fx *packFixture) packNames() []string {
 
 func (fx *packFixture) packCount() int { return len(fx.packNames()) }
 
+// age makes every store pack old enough to cover a deletion.
+func (fx *packFixture) age() {
+	old := time.Now().Add(-packExpire - time.Minute)
+	for _, name := range fx.packNames() {
+		if err := os.Chtimes(fx.f.Path("objects", "pack", name), old, old); err != nil {
+			fx.t.Fatal(err)
+		}
+	}
+}
+
 // tierCounts returns the number of store packs per size tier.
 func (fx *packFixture) tierCounts() map[int]int {
 	counts := map[int]int{}
@@ -208,6 +219,7 @@ func TestCompactKeepsObjectsAndShrinks(t *testing.T) {
 				if err := fx.f.Compact(fx.id, format); err != nil {
 					t.Fatal(err)
 				}
+				fx.age()
 				after := fx.packNames()
 				for _, name := range after {
 					if !slices.Contains(written, name) {
@@ -219,7 +231,8 @@ func TestCompactKeepsObjectsAndShrinks(t *testing.T) {
 						deleted = true
 					}
 				}
-				// A merge's inputs linger one run, so a tier can briefly exceed eight.
+				// Aged after each run, a merge's inputs linger one run, so a
+				// tier can briefly exceed eight.
 				for tier, n := range fx.tierCounts() {
 					if n > 10 {
 						t.Fatalf("tier %d has %d packs after push %d", tier, n, i+1)
@@ -243,8 +256,8 @@ func TestCompactKeepsObjectsAndShrinks(t *testing.T) {
 	}
 }
 
-// TestCompactDefersMergedInputs: a run keeps the inputs it merged; only the
-// next run deletes them once the merged pack had time to sync.
+// TestCompactDefersMergedInputs: the merged inputs stay, and are not merged
+// again, until the merged pack is old enough to have synced.
 func TestCompactDefersMergedInputs(t *testing.T) {
 	fx := newPackFixture(t, "sha1")
 	for i := range 8 {
@@ -256,17 +269,32 @@ func TestCompactDefersMergedInputs(t *testing.T) {
 		t.Fatalf("packs = %v, want eight", inputs)
 	}
 
+	for range 2 {
+		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+			t.Fatal(err)
+		}
+		if got := fx.packCount(); got != 9 {
+			t.Fatalf("packs = %d, want the eight inputs plus the merged one", got)
+		}
+	}
+	// A new pack in the inputs' tier does not draw them into a merge again.
+	fx.writePack("new")
+	if !slices.Contains(slices.Collect(maps.Values(fx.tierCounts())), 9) {
+		t.Fatalf("tiers = %v, want the new pack in the inputs' tier", fx.tierCounts())
+	}
+	before = fx.objects()
 	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := fx.packCount(); got != 9 {
-		t.Fatalf("packs after merge = %d, want the eight inputs plus the merged one", got)
+	if got := fx.packCount(); got != 10 {
+		t.Fatalf("packs = %d, want the eight inputs, the merged one and the new one", got)
 	}
+	fx.age()
 	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := fx.packNames(); len(got) != 1 {
-		t.Fatalf("packs after the next run = %v, want only the merged one", got)
+	if got := fx.packNames(); len(got) != 2 {
+		t.Fatalf("packs once the merged one is old = %v, want it and the new one", got)
 	}
 	if got := fx.objects(); !slices.Equal(before, got) {
 		t.Fatalf("object set changed: %d before, %d after", len(before), len(got))
@@ -296,6 +324,7 @@ func TestCompactKeepsIncompletePack(t *testing.T) {
 	rewrite(t, path, data[:len(data)/2])
 
 	for range 4 {
+		fx.age()
 		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
 			t.Fatal(err)
 		}
@@ -335,6 +364,7 @@ func TestCompactVerifiesCover(t *testing.T) {
 	before := fx.objects()
 
 	restore := flipMiddle(t, fx.f.Path("objects", "pack", cover))
+	fx.age()
 	for range 2 {
 		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
 			t.Fatal(err)
@@ -365,6 +395,7 @@ func TestCompactVerifiesDeletion(t *testing.T) {
 	before := fx.objects()
 
 	restore := flipMiddle(t, fx.f.Path("objects", "pack", first[0]))
+	fx.age()
 	for range 2 {
 		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
 			t.Fatal(err)
@@ -390,6 +421,7 @@ func TestCompactVerifiesInput(t *testing.T) {
 	before := fx.objects()
 
 	restore := flipMiddle(t, fx.f.Path("objects", "pack", names[0]))
+	fx.age()
 	for range 2 {
 		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
 			t.Fatal(err)
@@ -401,6 +433,48 @@ func TestCompactVerifiesInput(t *testing.T) {
 	restore()
 	if got := fx.objects(); !slices.Equal(before, got) {
 		t.Fatalf("object set changed: %d before, %d after", len(before), len(got))
+	}
+}
+
+// TestStorePackStampsEntryTime: a pack a failed store left staged enters the
+// store with a fresh time, so it cannot cover a deletion before it could upload.
+func TestStorePackStampsEntryTime(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission checks do not apply to root")
+	}
+	fx := newPackFixture(t, "sha1")
+	commit := fx.writeCommit("a")
+	dir := fx.f.Path("objects", "pack")
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o755)
+	if err := fx.f.WritePack(fx.g, fx.stage, commit); err == nil {
+		t.Fatal("storing into a read-only store succeeded")
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := filepath.Glob(filepath.Join(fx.stage, "pack-*.pack"))
+	if err != nil || len(staged) != 1 {
+		t.Fatalf("staged packs = %v, %v; want the failed one", staged, err)
+	}
+	old := time.Now().Add(-packExpire - time.Hour)
+	if err := os.Chtimes(staged[0], old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// The retry stores the staged pack as it is, whatever pack-objects does.
+	hash := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(staged[0]), "pack-"), ".pack")
+	if err := fx.f.storePack(fx.stage, hash); err != nil {
+		t.Fatal(err)
+	}
+	packs, err := fx.f.completePacks("sha1")
+	if err != nil || len(packs) != 1 {
+		t.Fatalf("complete packs = %v, %v; want one", packs, err)
+	}
+	if age := time.Since(packs[0].mtime); age > time.Hour {
+		t.Fatalf("stored pack is %v old, want fresh", age)
 	}
 }
 
@@ -587,34 +661,60 @@ func packOf(name string, ids ...byte) pack {
 }
 
 func TestDeletable(t *testing.T) {
+	now := time.Now()
+	at := func(p pack, mtime time.Time) pack {
+		p.mtime = mtime
+		return p
+	}
 	for _, tc := range []struct {
 		name  string
 		packs []pack
 		want  map[string]string
+		// kept lists the packs that are covered but not deletable yet.
+		kept []string
 	}{
 		{"covered", []pack{packOf("z.pack", '1', '2', '3'), packOf("a.pack", '1', '2'), packOf("b.pack", '4')},
-			map[string]string{"a.pack": "z.pack"}},
+			map[string]string{"a.pack": "z.pack"}, nil},
 		{"equal sets", []pack{packOf("a.pack", '1'), packOf("b.pack", '1')},
-			map[string]string{"b.pack": "a.pack"}},
+			map[string]string{"b.pack": "a.pack"}, nil},
 		{"ties by name", []pack{packOf("b.pack", '9'), packOf("a.pack", '9'), packOf("c.pack", '2')},
-			map[string]string{"b.pack": "a.pack"}},
+			map[string]string{"b.pack": "a.pack"}, nil},
 		{"empty pack", []pack{packOf("a.pack", '1'), packOf("b.pack")},
-			map[string]string{"b.pack": "a.pack"}},
-		{"only empty pack", []pack{packOf("b.pack")}, nil},
+			map[string]string{"b.pack": "a.pack"}, nil},
+		{"only empty pack", []pack{packOf("b.pack")}, nil, nil},
 		{"union is not enough", []pack{
 			packOf("a.pack", '1', '3'), packOf("b.pack", '2', '3'), packOf("z.pack", '1', '2'),
-		}, nil},
+		}, nil, nil},
+		{"young cover", []pack{at(packOf("z.pack", '1', '2'), now), packOf("a.pack", '1')},
+			nil, []string{"a.pack"}},
+		{"future cover", []pack{at(packOf("z.pack", '1', '2'), now.Add(time.Hour)), packOf("a.pack", '1')},
+			nil, []string{"a.pack"}},
+		{"barely old cover", []pack{at(packOf("z.pack", '1', '2'), now.Add(-packExpire)), packOf("a.pack", '1')},
+			map[string]string{"a.pack": "z.pack"}, nil},
+		{"young first cover", []pack{
+			at(packOf("z.pack", '1', '2', '3'), now), packOf("y.pack", '1', '2'), packOf("a.pack", '1'),
+		}, map[string]string{"a.pack": "y.pack"}, []string{"y.pack"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			covered, del := deletable(tc.packs, now)
 			got := map[string]string{}
-			for name, cover := range deletable(tc.packs) {
+			for name, cover := range del {
 				got[name] = cover.name
 			}
 			if !maps.Equal(got, tc.want) {
 				t.Fatalf("deletable = %v, want %v", got, tc.want)
 			}
+			want := slices.Concat(slices.Collect(maps.Keys(tc.want)), tc.kept)
+			if got := slices.Collect(maps.Keys(covered)); !equalSets(got, want) {
+				t.Fatalf("covered = %v, want %v", got, want)
+			}
 		})
 	}
+}
+
+// equalSets reports whether a and b hold the same strings.
+func equalSets(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 func TestTier(t *testing.T) {
@@ -670,8 +770,10 @@ func packName(i int) string { return fmt.Sprintf("pack-%040d.pack", i) }
 
 // TestDeletableKeepsEveryObject applies the deletions of several stale machine
 // snapshots and checks that no object of any pack is gone. Packs are base sets,
-// merges of random packs, and exact duplicates, as concurrent runs produce.
+// merges of random packs, and exact duplicates, as concurrent runs produce;
+// each machine sees each pack as young or old.
 func TestDeletableKeepsEveryObject(t *testing.T) {
+	now := time.Now()
 	var totalDeleted int
 	for seed := range uint64(50) {
 		rng := rand.New(rand.NewPCG(seed, seed))
@@ -715,10 +817,14 @@ func TestDeletableKeepsEveryObject(t *testing.T) {
 			var snapshot []pack
 			for _, p := range packs {
 				if machine == 0 || rng.IntN(3) > 0 {
+					if rng.IntN(3) == 0 {
+						p.mtime = now
+					}
 					snapshot = append(snapshot, p)
 				}
 			}
-			for name := range deletable(snapshot) {
+			_, del := deletable(snapshot, now)
+			for name := range del {
 				deleted[name] = true
 			}
 		}
