@@ -30,6 +30,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "--gc" {
+		if err := helper.GC(os.Args[2:]); err != nil {
+			fatal(err)
+		}
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "--log" {
 		if err := helper.Log(os.Args[2:]); err != nil {
 			// git log has reported its own failure.

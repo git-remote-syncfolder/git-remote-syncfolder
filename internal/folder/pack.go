@@ -15,7 +15,6 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
@@ -27,6 +26,7 @@ type pack struct {
 	hashLen int
 	size    int64
 	mtime   time.Time
+	gen     int
 }
 
 // packExpire is how old a pack must be to cover a deletion, so that a pack
@@ -77,10 +77,68 @@ func (f Folder) completePacks(format string) ([]pack, error) {
 	var packs []pack
 	for _, name := range names {
 		if p, ok := f.readPack(name, hashLen, newHash); ok {
+			p.gen = p.generation(newHash)
 			packs = append(packs, p)
 		}
 	}
 	return packs, nil
+}
+
+// generationPrefix starts a generation marker blob's content.
+const generationPrefix = "git-remote-syncfolder generation "
+
+// markerContent returns generation n's marker blob content.
+func markerContent(n int) string { return fmt.Sprintf("%s%d\n", generationPrefix, n) }
+
+// markerID returns the object ID of generation n's marker blob.
+func markerID(n int, newHash func() hash.Hash) []byte {
+	content := markerContent(n)
+	h := newHash()
+	fmt.Fprintf(h, "blob %d\x00", len(content))
+	h.Write([]byte(content))
+	return h.Sum(nil)
+}
+
+// generation returns the highest n for which the pack holds markers 1 to n.
+func (p pack) generation(newHash func() hash.Hash) int {
+	has := func(n int) bool {
+		for i := 1; i <= n; i++ {
+			if !p.hasID(markerID(i, newHash)) {
+				return false
+			}
+		}
+		return true
+	}
+	lo, hi := 0, p.count()
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if has(mid) {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+// hasID reports whether the pack holds id, by binary search in its sorted IDs.
+func (p pack) hasID(id []byte) bool {
+	if len(id) != p.hashLen {
+		return false
+	}
+	lo, hi := 0, p.count()
+	for lo < hi {
+		mid := (lo + hi) / 2
+		switch bytes.Compare(p.ids[mid*p.hashLen:(mid+1)*p.hashLen], id) {
+		case 0:
+			return true
+		case -1:
+			lo = mid + 1
+		default:
+			hi = mid
+		}
+	}
+	return false
 }
 
 // packNames lists the store's pack file names.
@@ -221,140 +279,14 @@ func parsePackIndex(data []byte, hashLen int, newHash func() hash.Hash) (packInd
 	return packIndex{ids: ids, packSum: data[len(data)-2*hashLen : len(data)-hashLen]}, nil
 }
 
-// compareRank orders packs by object count, most first, then by name.
+// compareRank orders packs by generation, highest first, then by object count,
+// most first, then by name.
 func compareRank(a, b pack) int {
-	return cmp.Or(cmp.Compare(b.count(), a.count()), strings.Compare(a.name, b.name))
-}
-
-// deletable reports which packs an earlier-ranked pack holds completely, and
-// those of them that may go at now, each with its earliest-ranked cover that
-// is at least packExpire old.
-func deletable(packs []pack, now time.Time) (covered map[string]bool, del map[string]pack) {
-	ordered := slices.Clone(packs)
-	slices.SortFunc(ordered, compareRank)
-	covered, del = map[string]bool{}, map[string]pack{}
-	for i, p := range ordered {
-		for _, y := range ordered[:i] {
-			if !covers(y, p) {
-				continue
-			}
-			covered[p.name] = true
-			if now.Sub(y.mtime) >= packExpire {
-				del[p.name] = y
-				break
-			}
-		}
-	}
-	return covered, del
-}
-
-// covers reports whether the strictly ascending IDs in larger hold every ID in
-// smaller.
-func covers(larger, smaller pack) bool {
-	if larger.hashLen != smaller.hashLen || len(smaller.ids) > len(larger.ids) {
-		return false
-	}
-	i := 0
-	for off := 0; off+larger.hashLen <= len(larger.ids); off += larger.hashLen {
-		if i == len(smaller.ids) {
-			return true
-		}
-		switch cmp := bytes.Compare(larger.ids[off:off+larger.hashLen], smaller.ids[i:i+smaller.hashLen]); {
-		case cmp == 0:
-			i += smaller.hashLen
-		case cmp > 0:
-			return false
-		}
-	}
-	return i == len(smaller.ids)
+	return cmp.Or(cmp.Compare(b.gen, a.gen), cmp.Compare(b.count(), a.count()), strings.Compare(a.name, b.name))
 }
 
 // tier returns floor(log8(size)), the pack's size tier.
 func tier(size int64) int { return (bits.Len64(uint64(size)) - 1) / 3 }
-
-// tierMerge returns all packs of the lowest tier that holds at least eight
-// packs, or none, so that one run merges at most one tier.
-func tierMerge(packs []pack) []pack {
-	tiers := map[int][]pack{}
-	for _, p := range packs {
-		tiers[tier(p.size)] = append(tiers[tier(p.size)], p)
-	}
-	var order []int
-	for t := range tiers {
-		order = append(order, t)
-	}
-	slices.Sort(order)
-	for _, t := range order {
-		if len(tiers[t]) >= 8 {
-			return tiers[t]
-		}
-	}
-	return nil
-}
-
-// Compact deletes packs whose objects another pack at least packExpire old
-// holds, then merges the lowest size tier with at least eight packs that no
-// other pack holds. It never deletes an object and keeps no state.
-func (f Folder) Compact(id, format string) error {
-	hashLen, newHash, err := hashFormat(format)
-	if err != nil {
-		return err
-	}
-	packs, err := f.completePacks(format)
-	if err != nil {
-		return err
-	}
-	verified := map[string]bool{}
-	verify := func(p pack) bool {
-		ok, seen := verified[p.name]
-		if !seen {
-			ok = f.verifyPack(p.name, hashLen, newHash)
-			verified[p.name] = ok
-		}
-		return ok
-	}
-	now := time.Now()
-	for {
-		byName := make(map[string]pack, len(packs))
-		for _, p := range packs {
-			byName[p.name] = p
-		}
-		covered, del := deletable(packs, now)
-		var kept []pack
-		for _, p := range packs {
-			if !covered[p.name] {
-				kept = append(kept, p)
-			}
-		}
-		inputs := tierMerge(kept)
-		dropped := map[string]bool{}
-		for name, cover := range del {
-			if !verify(cover) {
-				dropped[cover.name] = true
-			}
-			if !verify(byName[name]) {
-				dropped[name] = true
-			}
-		}
-		for _, p := range inputs {
-			if !verify(p) {
-				dropped[p.name] = true
-			}
-		}
-		if len(dropped) == 0 {
-			for name := range del {
-				if err := f.deletePack(name); err != nil {
-					return err
-				}
-			}
-			if len(inputs) >= 2 {
-				return f.mergePacks(id, inputs)
-			}
-			return nil
-		}
-		packs = slices.DeleteFunc(packs, func(p pack) bool { return dropped[p.name] })
-	}
-}
 
 // deletePack removes a pack's index first, so Git no longer sees it, then the
 // rest; files another machine already deleted are fine.
@@ -366,23 +298,4 @@ func (f Folder) deletePack(name string) error {
 		}
 	}
 	return nil
-}
-
-// mergePacks writes one pack of inputs with pack-objects, reading the store's
-// packs directly, and stores it like WritePack.
-func (f Folder) mergePacks(id string, inputs []pack) error {
-	stage := filepath.Join(f.Path(id+".git"), "syncfolder")
-	if err := os.MkdirAll(stage, 0o777); err != nil {
-		return err
-	}
-	var in strings.Builder
-	for _, p := range inputs {
-		in.WriteString(p.name + "\n")
-	}
-	g := f.Repo(id).With("GIT_OBJECT_DIRECTORY=" + f.Path("objects"))
-	hash, err := g.Pipe(in.String(), "-c", "pack.writeReverseIndex=true", "pack-objects", "--stdin-packs", "-q", filepath.Join(stage, "pack"))
-	if err != nil {
-		return err
-	}
-	return f.storePack(stage, hash)
 }

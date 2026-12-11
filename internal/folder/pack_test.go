@@ -660,53 +660,117 @@ func packOf(name string, ids ...byte) pack {
 	return pack{name: name, ids: ids, hashLen: 1}
 }
 
+// packCoversAll reports whether larger contains every ID of smaller.
+func packCoversAll(larger, smaller pack) bool {
+	for off := 0; off+smaller.hashLen <= len(smaller.ids); off += smaller.hashLen {
+		if !larger.hasID(smaller.ids[off : off+smaller.hashLen]) {
+			return false
+		}
+	}
+	return true
+}
+
+// testCombiner builds a combiner over synthetic, all-verified packs.
+func testCombiner(packs []pack, now time.Time, garbage []byte, cutoff time.Time, confirm bool) *combiner {
+	c := &combiner{
+		now: now, cutoff: cutoff, confirm: confirm, garbage: map[string]bool{},
+		packs: slices.Clone(packs), index: map[string]int{},
+		covered: map[string]bool{}, deletable: map[string]bool{},
+		v: &verifier{ok: map[string]bool{}},
+	}
+	for _, p := range packs {
+		c.v.ok[p.name] = true
+	}
+	for _, id := range garbage {
+		c.garbage[hex.EncodeToString([]byte{id})] = true
+	}
+	c.order = slices.Clone(packs)
+	slices.SortFunc(c.order, compareRank)
+	for i, p := range c.order {
+		c.index[p.name] = i
+	}
+	return c
+}
+
+// unverifiedCombiner builds a combiner whose verifier cache starts empty.
+func unverifiedCombiner(packs []pack, now time.Time) *combiner {
+	c := &combiner{
+		now: now, packs: slices.Clone(packs), index: map[string]int{},
+		covered: map[string]bool{}, deletable: map[string]bool{},
+		v: &verifier{ok: map[string]bool{}},
+	}
+	c.order = slices.Clone(packs)
+	slices.SortFunc(c.order, compareRank)
+	for i, p := range c.order {
+		c.index[p.name] = i
+	}
+	return c
+}
+
 func TestDeletable(t *testing.T) {
 	now := time.Now()
 	at := func(p pack, mtime time.Time) pack {
 		p.mtime = mtime
 		return p
 	}
+	notOlder := []pack{
+		{name: "q1.pack", ids: []byte{1, 3, 4}, hashLen: 1, mtime: now.AddDate(-1, 0, 0)},
+		{name: "q2.pack", ids: []byte{2, 3, 5}, hashLen: 1, mtime: now.AddDate(-1, 0, 0)},
+		{name: "p.pack", ids: []byte{1, 2}, hashLen: 1, mtime: now},
+	}
 	for _, tc := range []struct {
-		name  string
-		packs []pack
-		want  map[string]string
-		// kept lists the packs that are covered but not deletable yet.
-		kept []string
+		name    string
+		packs   []pack
+		garbage []byte
+		confirm bool
+		wantDel []string
+		covered []string
 	}{
 		{"covered", []pack{packOf("z.pack", '1', '2', '3'), packOf("a.pack", '1', '2'), packOf("b.pack", '4')},
-			map[string]string{"a.pack": "z.pack"}, nil},
+			nil, false, []string{"a.pack"}, []string{"a.pack"}},
 		{"equal sets", []pack{packOf("a.pack", '1'), packOf("b.pack", '1')},
-			map[string]string{"b.pack": "a.pack"}, nil},
+			nil, false, []string{"b.pack"}, []string{"b.pack"}},
 		{"ties by name", []pack{packOf("b.pack", '9'), packOf("a.pack", '9'), packOf("c.pack", '2')},
-			map[string]string{"b.pack": "a.pack"}, nil},
+			nil, false, []string{"b.pack"}, []string{"b.pack"}},
 		{"empty pack", []pack{packOf("a.pack", '1'), packOf("b.pack")},
-			map[string]string{"b.pack": "a.pack"}, nil},
-		{"only empty pack", []pack{packOf("b.pack")}, nil, nil},
-		{"union is not enough", []pack{
-			packOf("a.pack", '1', '3'), packOf("b.pack", '2', '3'), packOf("z.pack", '1', '2'),
-		}, nil, nil},
+			nil, false, []string{"b.pack"}, []string{"b.pack"}},
+		{"only empty pack", []pack{packOf("b.pack")},
+			nil, false, []string{"b.pack"}, []string{"b.pack"}},
+		{"per-object covers", []pack{
+			at(packOf("a.pack", '1', '3'), now.Add(-packExpire)),
+			at(packOf("b.pack", '2', '4'), now.Add(-packExpire)),
+			packOf("t.pack", '1', '2'),
+		}, nil, false, []string{"t.pack"}, []string{"t.pack"}},
 		{"young cover", []pack{at(packOf("z.pack", '1', '2'), now), packOf("a.pack", '1')},
-			nil, []string{"a.pack"}},
+			nil, false, nil, []string{"a.pack"}},
 		{"future cover", []pack{at(packOf("z.pack", '1', '2'), now.Add(time.Hour)), packOf("a.pack", '1')},
-			nil, []string{"a.pack"}},
+			nil, false, nil, []string{"a.pack"}},
 		{"barely old cover", []pack{at(packOf("z.pack", '1', '2'), now.Add(-packExpire)), packOf("a.pack", '1')},
-			map[string]string{"a.pack": "z.pack"}, nil},
+			nil, false, []string{"a.pack"}, []string{"a.pack"}},
 		{"young first cover", []pack{
 			at(packOf("z.pack", '1', '2', '3'), now), packOf("y.pack", '1', '2'), packOf("a.pack", '1'),
-		}, map[string]string{"a.pack": "y.pack"}, []string{"y.pack"}},
+		}, nil, false, []string{"a.pack"}, []string{"a.pack", "y.pack"}},
+		{"not older", notOlder, nil, false, nil, nil},
+		{"not older garbage", notOlder, []byte{4}, false, nil, nil},
+		{"not older confirm", notOlder, nil, true, nil, nil},
+		{"not older garbage confirm", notOlder, []byte{4}, true, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			covered, del := deletable(tc.packs, now)
-			got := map[string]string{}
-			for name, cover := range del {
-				got[name] = cover.name
+			c := testCombiner(tc.packs, now, tc.garbage, now.AddDate(0, 0, -14), tc.confirm)
+			var gotDel, gotCovered []string
+			for _, p := range tc.packs {
+				if c.isCovered(p) {
+					gotCovered = append(gotCovered, p.name)
+				}
+				if c.isDeletable(p) {
+					gotDel = append(gotDel, p.name)
+				}
 			}
-			if !maps.Equal(got, tc.want) {
-				t.Fatalf("deletable = %v, want %v", got, tc.want)
+			if !equalSets(gotDel, tc.wantDel) {
+				t.Fatalf("deletable = %v, want %v", gotDel, tc.wantDel)
 			}
-			want := slices.Concat(slices.Collect(maps.Keys(tc.want)), tc.kept)
-			if got := slices.Collect(maps.Keys(covered)); !equalSets(got, want) {
-				t.Fatalf("covered = %v, want %v", got, want)
+			if !equalSets(gotCovered, tc.covered) {
+				t.Fatalf("covered = %v, want %v", gotCovered, tc.covered)
 			}
 		})
 	}
@@ -730,7 +794,32 @@ func TestTier(t *testing.T) {
 	}
 }
 
-func TestTierMerge(t *testing.T) {
+// TestPendingReadyAt: readyAt uses raw mtimes and ignores covers older by raw
+// time, even when their effective age is now.
+func TestPendingReadyAt(t *testing.T) {
+	now := time.Now()
+	p := pack{name: "p.pack", ids: []byte{1}, hashLen: 1, mtime: now.Add(-48 * time.Hour)}
+	q := pack{name: "q.pack", ids: []byte{1, 2}, hashLen: 1, mtime: now.Add(24 * time.Hour)}
+	c := testCombiner([]pack{q, p}, now, nil, time.Time{}, false)
+	if !c.isCovered(p) {
+		t.Fatal("p is not covered by its future cover")
+	}
+	at, ok := c.readyAt(p)
+	if !ok || !at.Equal(q.mtime.Add(packExpire)) {
+		t.Fatalf("readyAt = %v, %v; want %v", at, ok, q.mtime.Add(packExpire))
+	}
+	p.mtime = now.Add(48 * time.Hour)
+	q.mtime = now.Add(time.Hour)
+	c = testCombiner([]pack{q, p}, now, nil, time.Time{}, false)
+	if !c.isCovered(p) {
+		t.Fatal("future p is not covered")
+	}
+	if at, ok := c.readyAt(p); ok {
+		t.Fatalf("readyAt = %v, want no raw-time cover", at)
+	}
+}
+
+func TestTierInputs(t *testing.T) {
 	// packs builds n packs called prefix-i with the given size.
 	packs := func(prefix string, n int, size int64) []pack {
 		var ps []pack
@@ -752,9 +841,9 @@ func TestTierMerge(t *testing.T) {
 		{"one tier only", append(append(packs("small", 8, 10), packs("mid", 8, 100)...), packs("big", 8, 1000)...), 1, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tierMerge(tc.packs)
+			got := testCombiner(tc.packs, time.Now(), nil, time.Time{}, false).tierInputs(tc.packs)
 			if len(got) != tc.want {
-				t.Fatalf("tierMerge merged %d packs, want %d", len(got), tc.want)
+				t.Fatalf("tierInputs merged %d packs, want %d", len(got), tc.want)
 			}
 			for _, p := range got {
 				if tier(p.size) != tc.wantTier {
@@ -769,9 +858,8 @@ func TestTierMerge(t *testing.T) {
 func packName(i int) string { return fmt.Sprintf("pack-%040d.pack", i) }
 
 // TestDeletableKeepsEveryObject applies the deletions of several stale machine
-// snapshots and checks that no object of any pack is gone. Packs are base sets,
-// merges of random packs, and exact duplicates, as concurrent runs produce;
-// each machine sees each pack as young or old.
+// snapshots and checks that no object kept by every run is gone. Runs mix
+// garbage and Compact, confirmation, random ages and future mtimes.
 func TestDeletableKeepsEveryObject(t *testing.T) {
 	now := time.Now()
 	var totalDeleted int
@@ -812,23 +900,71 @@ func TestDeletableKeepsEveryObject(t *testing.T) {
 			pack{name: packName(n), ids: slices.Clone(unique), hashLen: 1},
 			pack{name: packName(n + 1), ids: slices.Clone(unique), hashLen: 1})
 
+		protected := map[byte]bool{}
+		for _, p := range packs {
+			for _, id := range p.ids {
+				protected[id] = true
+			}
+		}
 		deleted := map[string]bool{}
+		mustGo := map[string]bool{}
 		for machine := range 1 + rng.IntN(4) {
+			var garbage []byte
+			var garbageSet map[byte]bool
+			if rng.IntN(2) == 0 {
+				garbageSet = map[byte]bool{}
+				for o := range universe {
+					if rng.IntN(3) == 0 {
+						garbage = append(garbage, byte(o))
+						garbageSet[byte(o)] = true
+						delete(protected, byte(o))
+					}
+				}
+			}
+			cutoff := now.Add(-time.Duration(rng.IntN(72)) * time.Hour)
+			if rng.IntN(4) == 0 {
+				cutoff = now.Add(time.Duration(rng.IntN(24)) * time.Hour)
+			}
+			confirm := rng.IntN(2) == 0
 			var snapshot []pack
 			for _, p := range packs {
 				if machine == 0 || rng.IntN(3) > 0 {
-					if rng.IntN(3) == 0 {
+					switch {
+					case rng.IntN(5) == 0:
+						p.mtime = now.Add(time.Duration(1+rng.IntN(48)) * time.Hour)
+					case rng.IntN(3) == 0:
 						p.mtime = now
+					default:
+						p.mtime = now.AddDate(-1, 0, 0).Add(time.Duration(rng.IntN(48)) * time.Hour)
 					}
 					snapshot = append(snapshot, p)
 				}
 			}
-			_, del := deletable(snapshot, now)
-			for name := range del {
-				deleted[name] = true
+			c := testCombiner(snapshot, now, garbage, cutoff, confirm)
+			for _, p := range snapshot {
+				if c.isDeletable(p) {
+					deleted[p.name] = true
+				}
+				if garbageSet != nil && c.effTime(p).Before(cutoff) {
+					only := len(p.ids) > 0
+					for _, id := range p.ids {
+						if !garbageSet[id] {
+							only = false
+							break
+						}
+					}
+					if only {
+						mustGo[p.name] = true
+					}
+				}
 			}
 		}
 		totalDeleted += len(deleted)
+		for name := range mustGo {
+			if !deleted[name] {
+				t.Fatalf("seed %d: old garbage-only pack %s survived", seed, name)
+			}
+		}
 		remaining := map[byte]bool{}
 		for _, p := range packs {
 			if !deleted[p.name] {
@@ -837,15 +973,150 @@ func TestDeletableKeepsEveryObject(t *testing.T) {
 				}
 			}
 		}
-		for _, p := range packs {
-			for _, id := range p.ids {
-				if !remaining[id] {
-					t.Fatalf("seed %d: object %d of %s was deleted from every pack", seed, id, p.name)
-				}
+		for id := range protected {
+			if !remaining[id] {
+				t.Fatalf("seed %d: protected object %d was deleted from every pack", seed, id)
 			}
 		}
 	}
 	if totalDeleted == 0 {
 		t.Fatal("the generator produced no deletions")
+	}
+}
+
+// TestPackGeneration: a pack's generation is its longest prefix of markers.
+func TestPackGeneration(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		newHash := newHashForTest(t, format)
+		for _, tc := range []struct {
+			name string
+			gens []int
+			want int
+		}{
+			{"none", nil, 0},
+			{"1 to 3", []int{1, 2, 3}, 3},
+			{"gap", []int{1, 2, 4}, 2},
+			{"no one", []int{2, 3}, 0},
+		} {
+			t.Run(format+"/"+tc.name, func(t *testing.T) {
+				fx := newPackFixture(t, format)
+				if tc.gens == nil {
+					fx.writePack("x")
+				} else {
+					var ids []string
+					for _, n := range tc.gens {
+						content := markerContent(n)
+						id, err := fx.g.Pipe(content, "hash-object", "-w", "--stdin")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if want := fmt.Sprintf("%x", markerID(n, newHash)); id != want {
+							t.Fatalf("marker %d = %s, want %s", n, id, want)
+						}
+						ids = append(ids, id)
+					}
+					fx.writeObjects(ids)
+				}
+				packs, err := fx.f.completePacks(format)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(packs) != 1 || packs[0].gen != tc.want {
+					t.Fatalf("packs = %+v, want one with generation %d", packs, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// TestCompareRankGeneration: generation comes before object count.
+func TestCompareRankGeneration(t *testing.T) {
+	a := packOf("a.pack", '1', '2')
+	a.gen = 1
+	b := packOf("b.pack", '1', '2', '3')
+	b.gen = 2
+	if compareRank(b, a) >= 0 {
+		t.Fatal("higher generation did not rank first")
+	}
+	c := packOf("c.pack", '4')
+	c.gen = 0
+	if compareRank(a, c) >= 0 {
+		t.Fatal("generation lost to object count")
+	}
+	one := packOf("one.pack", '8')
+	one.gen = 1
+	many := packOf("many.pack", '5', '6', '7')
+	many.gen = 0
+	if compareRank(one, many) >= 0 {
+		t.Fatal("a higher generation lost to a larger count")
+	}
+	// Within one generation, count and name still decide.
+	d := packOf("d.pack", '5', '6', '7')
+	d.gen = 1
+	if compareRank(d, a) >= 0 {
+		t.Fatal("object count did not break a generation tie")
+	}
+	if compareRank(a, a) != 0 {
+		t.Fatal("a pack does not rank equal to itself")
+	}
+}
+
+// TestCompareRankFullCovers: when one pack holds all objects of another, it
+// holds its markers too, so the generation never makes it rank later.
+func TestCompareRankFullCovers(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 100 {
+		gen := rng.IntN(4)
+		var small []byte
+		for n := 1; n <= gen; n++ {
+			small = append(small, byte(n))
+		}
+		for o := range 8 {
+			if rng.IntN(2) == 0 {
+				small = append(small, byte(100+o))
+			}
+		}
+		slices.Sort(small)
+		large := slices.Clone(small)
+		for o := range 8 {
+			if rng.IntN(2) == 0 {
+				large = append(large, byte(100+o))
+			}
+		}
+		slices.Sort(large)
+		large = slices.Compact(large)
+		a := pack{name: "a", ids: large, hashLen: 1, gen: gen + rng.IntN(2)}
+		b := pack{name: "b", ids: small, hashLen: 1, gen: gen}
+		if !packCoversAll(a, b) {
+			continue
+		}
+		if compareRank(a, b) >= 0 {
+			t.Fatalf("cover %v ranks no earlier than %v", a, b)
+		}
+	}
+}
+
+// TestCombineVerifiesLazily: no input tier and no deletion means no pack content
+// is hashed.
+func TestCombineVerifiesLazily(t *testing.T) {
+	now := time.Now()
+	var packs []pack
+	for i := range 7 {
+		packs = append(packs, pack{name: fmt.Sprintf("p%d.pack", i), ids: []byte{byte(i)}, hashLen: 1, size: 10})
+	}
+	c := unverifiedCombiner(packs, now)
+	if got := c.tierInputs(packs); got != nil {
+		t.Fatalf("tierInputs = %v, want none", got)
+	}
+	if len(c.v.ok) != 0 {
+		t.Fatalf("verified %d packs below the tier threshold", len(c.v.ok))
+	}
+	p := pack{name: "x.pack", ids: []byte{1}, hashLen: 1}
+	c = unverifiedCombiner([]pack{p}, now)
+	if c.isDeletable(p) {
+		t.Fatal("an uncovered pack is deletable")
+	}
+	if _, seen := c.v.ok[p.name]; seen {
+		t.Fatal("verified a pack that has no cover")
 	}
 }

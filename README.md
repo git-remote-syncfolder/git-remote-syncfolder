@@ -18,14 +18,17 @@ happen:
 The helper does not depend on how the sync tool handles conflicting copies: every checkout writes
 only its own files, so no copy is ever made, and when pushes diverge, the newest keeps the branch
 name and the others appear as `{branch}-{checkout ID}`. It also uses a checkout's state only once
-all its objects have arrived, so no branch points at missing objects.
+the objects its branches and tags need have arrived, so no branch points at missing objects.
 
 For more details, see [Design](docs/design.md).
 
 ## Usage
 
 Install the helper, so `git-remote-syncfolder` is on `PATH` (see [Install](#install)).
-Git runs it for `syncfolder::{path}` URLs.
+
+### With Git
+
+Git runs the helper for `syncfolder::{path}` URLs.
 
 Create the remote from an existing repository. The first push creates the folder
 (and intermediate directories, if missing):
@@ -44,21 +47,41 @@ Clone it on another machine, once the folder has synced:
 
 Then use Git as usual: `git fetch`, `git pull` and `git push`.
 
-To list the remote's refs with who pushed them and when, and why conflict and renamed names exist:
+### Commands
+
+You can also run the helper yourself, in a checkout. If the checkout has no unique syncfolder
+remote, name it explicitly.
+
+#### Status
 
     git-remote-syncfolder --status [{remote}]
 
-To show the pushes of all checkouts with `git log`, newest first (options like `--oneline` are passed on):
+Lists the remote's refs with who pushed them and when, and why conflict and renamed names exist.
+It shows the state of the last fetch or push and changes nothing.
+
+#### Log
 
     git-remote-syncfolder --log [{remote}] [{git log options}]
 
-Both run in a checkout, show the state of the last fetch or push, and change nothing. If the
-checkout has no unique syncfolder remote, you have to name it explicitly.
+Shows the pushes of all checkouts with `git log`, newest first; options like `--oneline` are passed
+on. It shows the state of the last fetch or push and changes nothing.
+
+#### Garbage collection
+
+    git-remote-syncfolder --gc [--expire={time}] [--confirm-uploads-done] [{remote}]
+
+Deletes objects that no branch or tag needs any more, such as a large file that was force-pushed
+away. Only what became unneeded before `{time}` is deleted; the default is `2.weeks.ago` (Git's
+date format, as in `git prune`).
+
+GC may need a second run a day later, so its new pack can upload first; the first run says when.
+Once the sync tool has uploaded everything, `--gc --confirm-uploads-done` frees the space at once.
 
 ## Requirements
 
 - macOS or Linux. Windows is not supported; use WSL there.
-- Git 2.32 or newer (older versions ignore `GIT_CONFIG_GLOBAL`, which keeps your Git config out of the helper's internal Git calls).
+- Git 2.32 or newer (older Git versions ignore `GIT_CONFIG_GLOBAL`, which keeps your Git config out of the helper's internal Git calls).
+  `--gc` needs Git 2.43 or newer.
 
 ## Install
 
@@ -136,6 +159,8 @@ push, with its date and author `{hostname}:{path} {checkout ID}`:
 Clone the one you want (`--no-local` makes the clone independent of the folder):
 
     git clone --no-local ~/sync/project/{checkout ID}.git ~/checkouts/restored
+
+After `--gc`, an older checkout repo may name objects that are gone, so clone the one with the newest push.
 
 ## Contributing
 

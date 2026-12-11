@@ -126,27 +126,42 @@ func impossible(c Change) string {
 	return ""
 }
 
+// EntryKey identifies one entry: the event and the ref it changes.
+type EntryKey struct{ Event, Ref string }
+
+// Replaced returns the entries some event replaces, each with the date of the
+// earliest event that replaces it.
+func Replaced(events []Event) map[EntryKey]int64 {
+	replaced := map[EntryKey]int64{}
+	for _, ev := range events {
+		for _, c := range ev.Changes {
+			for _, id := range c.Replaces {
+				k := EntryKey{id, c.Ref.name}
+				if date, ok := replaced[k]; !ok || ev.Date < date {
+					replaced[k] = ev.Date
+				}
+			}
+		}
+	}
+	return replaced
+}
+
 // Combine computes the view of the events of all logs; it is a pure function
 // of the event set, so neither event order nor change order matters. The
 // newest live entry wins, ties broken by checkout ID then event ID, which are
 // assumed unique.
 func Combine(events []Event, a Ancestry) View {
-	type key struct{ event, ref string }
-	replaced := map[key]bool{}
-	for _, ev := range events {
-		for _, c := range ev.Changes {
-			for _, id := range c.Replaces {
-				replaced[key{id, c.Ref.name}] = true
-			}
-		}
-	}
+	replaced := Replaced(events)
 
 	groups := map[string][]Entry{}
 	var order []string
 	ignored := map[RefName]string{}
 	for i := range events {
 		for _, c := range events[i].Changes {
-			if c.Value.IsDelete() || replaced[key{events[i].ID, c.Ref.name}] {
+			if c.Value.IsDelete() {
+				continue
+			}
+			if _, ok := replaced[EntryKey{events[i].ID, c.Ref.name}]; ok {
 				continue
 			}
 			if reason := impossible(c); reason != "" {

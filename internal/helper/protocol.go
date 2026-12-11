@@ -192,8 +192,12 @@ func (h *helper) refresh() (err error) {
 		h.c.stderr = h.stderr
 	}
 	h.c.quiet = h.quiet
-	h.st, err = h.c.refresh()
-	return err
+	st, err := h.c.refresh()
+	if err != nil {
+		return err
+	}
+	h.st = st
+	return nil
 }
 
 // refreshComplete refreshes the cache and fails while an object a fetch, or
@@ -321,8 +325,9 @@ func (h *helper) option(arg string) string {
 // without a marker reads as an empty remote, with a warning, so a missing folder
 // can be cloned or added as a remote before its first push. The cache stays
 // locked while upload-pack runs, so no refresh resets it under the transfer.
-// Missing values of accepted pushes, which a transfer may need, are warned
-// with the hint first: Git ends the helper as soon as a transfer fails.
+// Missing values of accepted entries that no push replaced, which a transfer
+// may need, are warned with the hint first: Git ends the helper as soon as a
+// transfer fails.
 func (h *helper) uploadPack(out *bufio.Writer) error {
 	if err := h.refreshComplete(false); err != nil {
 		return err

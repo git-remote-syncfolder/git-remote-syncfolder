@@ -543,3 +543,17 @@ func TestCombineManyRefsIsFast(t *testing.T) {
 	}
 	t.Logf("combining 20000 refs took %v", d)
 }
+
+// TestReplacedEarliestDate: an entry replaced by several pushes keeps the date
+// of the earliest one.
+func TestReplacedEarliestDate(t *testing.T) {
+	replaced := Replaced([]Event{
+		ev(t, "e1", "A", 1, "refs/heads/main updated to c1\n"),
+		ev(t, "f1", "B", 5, "refs/heads/main updated to c2, replaces e1\n"),
+		ev(t, "g1", "C", 3, "refs/heads/main updated to c3, replaces e1\n"),
+	})
+	k := EntryKey{"e1", "refs/heads/main"}
+	if got := replaced[k]; got != 3 {
+		t.Fatalf("replaced %v = %d, want 3", k, got)
+	}
+}

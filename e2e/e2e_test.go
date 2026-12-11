@@ -35,7 +35,7 @@ const (
 )
 
 // markerName is the empty marker file that records the folder's format.
-func markerName(f objFormat) string { return "git-remote-syncfolder-marker-v2-" + string(f) }
+func markerName(f objFormat) string { return "git-remote-syncfolder-marker-v3-" + string(f) }
 
 // readmeText is the exact README.txt content the helper writes once.
 const readmeText = "This folder is a Git remote managed by git-remote-syncfolder.\n" +
@@ -1872,17 +1872,17 @@ func TestConflictingMarkers(t *testing.T) {
 		t.Fatalf("push with two markers succeeded: %s", out)
 	}
 
-	// Unknown marker format.
+	// A v2 folder is another version's and is refused.
 	c := w.machine("c")
 	c.init(w, sha1)
 	if err := os.MkdirAll(c.folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(c.folder, "git-remote-syncfolder-marker-v2"), nil, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(c.folder, "git-remote-syncfolder-marker-v2-sha1"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := w.run(c.work, "git", "fetch", "origin"); err == nil {
-		t.Fatalf("fetch with unknown marker succeeded: %s", out)
+	if out, err := w.run(c.work, "git", "fetch", "origin"); err == nil || !strings.Contains(out, "only reads") {
+		t.Fatalf("fetch with a v2 marker: %v, %s", err, out)
 	}
 }
 

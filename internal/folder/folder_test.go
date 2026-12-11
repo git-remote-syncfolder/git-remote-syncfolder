@@ -35,14 +35,15 @@ func TestFolderFormat(t *testing.T) {
 		fails   bool
 	}{
 		{nil, "", false},
-		{[]string{MarkerPrefix + "v2-sha1"}, "sha1", false},
-		{[]string{MarkerPrefix + "v2-sha256"}, "sha256", false},
-		{[]string{MarkerPrefix + "v2-sha1", MarkerPrefix + "v2-sha256"}, "", true},
+		{[]string{MarkerPrefix + "v3-sha1"}, "sha1", false},
+		{[]string{MarkerPrefix + "v3-sha256"}, "sha256", false},
+		{[]string{MarkerPrefix + "v3-sha1", MarkerPrefix + "v3-sha256"}, "", true},
 		{[]string{MarkerPrefix + "v3"}, "", true},
 		{[]string{MarkerPrefix + "v1-sha1"}, "", true},
-		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v2-sha1"}, "sha1", false},
-		{[]string{MarkerPrefix + "v2-sha1", MarkerPrefix + "v2-sha1.sync-conflict-20261203-010101"}, "sha1", false},
-		{[]string{MarkerPrefix + "v2-md5"}, "", true},
+		{[]string{MarkerPrefix + "v2-sha1"}, "", true},
+		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v3-sha1"}, "sha1", false},
+		{[]string{MarkerPrefix + "v3-sha1", MarkerPrefix + "v3-sha1.sync-conflict-20261203-010101"}, "sha1", false},
+		{[]string{MarkerPrefix + "v3-md5"}, "", true},
 	} {
 		f := Folder(t.TempDir())
 		for _, m := range tc.markers {
@@ -65,7 +66,7 @@ func TestFolderCreate(t *testing.T) {
 	if b, _ := os.ReadFile(f.Path("README.txt")); string(b) != readme {
 		t.Fatalf("README.txt = %q", b)
 	}
-	if b, err := os.ReadFile(f.Path(MarkerPrefix + "v2-sha256")); err != nil || len(b) != 0 {
+	if b, err := os.ReadFile(f.Path(MarkerPrefix + "v3-sha256")); err != nil || len(b) != 0 {
 		t.Fatalf("marker = %q, %v", b, err)
 	}
 	if fi, err := os.Stat(f.Path("objects", "pack")); err != nil || !fi.IsDir() {
@@ -98,7 +99,7 @@ func TestFolderUsable(t *testing.T) {
 	if err := f.Create("sha1"); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(f.Path(MarkerPrefix + "v2-sha1")); len(b) != 0 {
+	if b, _ := os.ReadFile(f.Path(MarkerPrefix + "v3-sha1")); len(b) != 0 {
 		t.Fatalf("marker = %q", b)
 	}
 	if err := f.Usable(); err != nil {
@@ -108,7 +109,7 @@ func TestFolderUsable(t *testing.T) {
 	// The folder's own files without the marker mean an incomplete sync, not a
 	// foreign folder: its README.txt, or checkout repos. A bare repo's objects/
 	// does not count.
-	os.Remove(f.Path(MarkerPrefix + "v2-sha1"))
+	os.Remove(f.Path(MarkerPrefix + "v3-sha1"))
 	incomplete := "has git-remote-syncfolder files but no marker; the sync may be incomplete"
 	if err := f.Usable(); err == nil || !strings.Contains(err.Error(), incomplete) {
 		t.Fatalf("folder with README.txt but no marker: %v", err)

@@ -10,13 +10,16 @@ The helper reads all checkouts' files and combines them into one remote.
 
 ```
 README.txt
-git-remote-syncfolder-marker-v2-{format}   object format: sha1 or sha256
-objects/pack/                              shared objects
-{checkout ID}.git/                         one bare repo per checkout
+git-remote-syncfolder-marker-v3-{format}   object format: sha1 or sha256
+objects/pack/                              the store: shared objects
+{checkout ID}.git/                         checkout repo: one bare repo per checkout
 ```
 
 - The first push creates the folder.
   An existing folder without a marker is rejected, even an empty one.
+- The marker names the folder's version and object format.
+  A folder with only another version's marker is refused.
+  v3 added GC, so older helpers cannot use a v3 folder.
 - A checkout ID is 32 hex characters: a hash of a random seed, the machine and the checkout's Git directory.
   The seed is stored in the local `remote.{name}.syncfolderid` config.
   The machine is its machine ID, or else its hostname; the machine ID is never stored or shown.
@@ -31,6 +34,7 @@ objects/pack/                              shared objects
 - A checkout repo holds a log: the ref `refs/syncfolder/log`.
 - Each push adds one commit to it.
 - The commit lists the pushed refs and their new values.
+  Each pushed value of a ref is an entry; a later push can replace it (see Replacing).
 - It also records the push date and the checkout's readable name
   (`{hostname}:{path}`).
 - The plain branches in a checkout repo are only a snapshot for recovery.
@@ -38,57 +42,96 @@ objects/pack/                              shared objects
 - After each push, the checkout repacks its repo geometrically (`git repack --geometric=2`),
   so its file count stays bounded.
 
-A push is one commit on one ref.
+A push is one commit on the log ref.
 So it arrives completely or not at all.
 
 ## Partial sync
 
 The sync tool may deliver a log before its objects.
-The helper uses a checkout's log only once all its objects are present.
-Until then, it keeps using the last complete one.
+The helper accepts a checkout's log only once the objects of its entries that no accepted push replaced are present.
+Objects of replaced entries may be gone (see Garbage collection).
+Until then, it keeps using the last accepted log.
+
+Logs can replace each other's entries, so the helper decides all changed logs together.
+It first tries to accept them all.
+It drops each log that lacks objects of an entry no accepted or still-tried log replaced, keeping its earlier one,
+and repeats until no log drops.
+So the order in which it reads them does not matter.
+
 A folder log whose commits have not all synced yet does not mean the folder was replaced.
 Only a missing log, or a complete one without the cached log, resets the cache.
 If objects of an accepted log go missing, the helper keeps the refs.
-Until they are back, a fetch, or a push that cannot restore them, fails, naming each ref.
+Until they are back, a fetch or a push that needs them, and cannot restore them, fails.
+If a ref's value itself is missing, the failure names the ref.
 
-Since a log is accepted only with all its objects, a missing one was deleted, not delayed;
-at most a pack holding it is late, and restoring it only adds a duplicate.
-So each push, even a dry run, first checks the accepted logs' values and, in one commit walk, the commits below them,
-and puts what its local repo has of the missing objects back as a new pack
+Since a log is accepted only with these objects, a missing object was deleted, not delayed.
+At worst, another pack holding it is still syncing; restoring it then only adds a duplicate.
+So each push, even a dry run, first checks the values of accepted entries that no push replaced.
+In one commit walk, it also checks the commits below them.
+It puts what its local repo has of the missing objects back as a new pack
 (with Git before 2.43, only if it has every missing commit).
 Objects no checkout has can only come back from the sync tool's version history.
 Until then they block only what needs them: a new log is checked only for its new values,
 and a push excludes only values the store has.
-A fetch warns of missing values of accepted logs, which it may need, and names both repairs too.
+A fetch warns of these missing values, which it may need, and names both repairs:
+push from a checkout that has them, or restore their packs from the sync tool's version history.
 
 ## Combining packs
 
 A push writes one pack.
-After each push, a checkout combines the store's packs:
+After each push, a checkout combines the store's packs to keep their number small.
+`--gc` combines them too, but also drops garbage (see Garbage collection); a push drops none.
 
-- A pack is deleted if an earlier-ranked pack at least a day old holds all its objects.
-  Packs rank by object count (most first), then by name.
-  Every deletion has a complete, content-verified cover holding all its objects and ranking strictly earlier.
-  So a deletion never loses an object, however stale the views were.
-- The day, by the cover's file modification time, lets a pack this machine wrote upload before the deletions it allows;
+- Packs rank by generation (highest first, see below), then by object count (most first), then by name.
+- A pack keeps all its objects; only `--gc` lets a pack older than `{time}` drop its garbage.
+- A pack is covered if each object it keeps is also kept by an earlier-ranked pack that is not older than it;
+  different objects may use different packs.
+  So an object's newest copy never moves into an older pack,
+  and a pack younger than `{time}` keeps protecting a push whose log has not arrived yet.
+  A pack whose objects only older packs also keep stays until a newer pack, such as a merge, covers it;
+  one may never come.
+- A covered pack goes once a cover at least a day old exists for each object it keeps.
+  So of the packs keeping an object, the earliest-ranked one stays, however stale the views were,
+  until `--gc` deletes it as garbage.
+- The day lets a pack this machine wrote upload before the deletions it allows;
   otherwise, losing the machine in between would lose objects that had already synced everywhere.
   This is a heuristic, as time offline or asleep counts too.
   If it fails, the next push of a checkout that has the objects restores them (see Partial sync).
-- Only a pack whose whole content hashes to its trailer may cover, be deleted or be merged.
-- Packs are grouped by file size in powers of 8.
-  The lowest group with at least eight packs that no other pack holds is merged into one; a run merges at most one group.
-  So a merged pack's inputs stay for a day, but are not merged again.
-  If the deletions reach a peer first, it keeps its earlier state or sees objects as not synced yet, until the merged pack arrives.
-- Packs still syncing, or otherwise incomplete, are never merged or deleted.
+  `--gc --confirm-uploads-done` skips the day: the user confirms this machine's packs have uploaded;
+  another machine's have anyway.
+  A run deletes before it writes, so its own new pack never covers a deletion in that run.
+- Ages are file modification times, a future one counting as now.
+  A new pack's time is the later of now and its inputs' times, so it is never older than an input.
+  If the sync tool loses modification times, the waits may be wrong,
+  but the earliest-ranked pack keeping an object still stays.
+- Packs are grouped by file size, in powers of 8.
+  A run merges the lowest group with at least eight uncovered packs that may be inputs;
+  with `--gc`, the uncovered packs that drop garbage join it.
+  It writes at most one new pack, holding what these inputs keep.
+  A garbage-dropping pack also leaves out each input's objects that a cover of that input already keeps, to upload less.
+  With the new pack, the inputs are covered at once, so they are not inputs again; they go once it is a day old.
+  If the deletions reach a peer first, it keeps its earlier state or sees objects as not synced yet,
+  until the new pack arrives.
+- Only a complete pack whose whole content hashes to its trailer may cover, be deleted or be an input.
+  Packs still syncing are never touched.
 
-No object is ever deleted, so unreachable objects stay.
-Accepting a log, writing a push and the repair with its hints rely on that:
-the store must keep everything any accepted entry reaches, replaced ones included.
-To drop unreachable objects, push everything to a new folder.
+### Generations
+
+A new pack must rank before its inputs to cover them; otherwise they would never go.
+Object count alone cannot ensure it: a garbage-dropping pack can be smaller than an input,
+and a merge can match its largest input.
+
+So packs rank first by generation.
+A generation marker is a tiny blob with the content `git-remote-syncfolder generation {n}` and a newline.
+A pack's generation is the highest `n` for which it holds markers 1 to `n`.
+A new pack holds every marker up to one more than the highest generation in the store,
+unless it holds all its inputs' objects, markers included, and more than any one input.
+Either way, it ranks before its inputs.
+A pack holding all objects of another holds its markers too, so it never ranks later.
 
 ## Combining the logs
 
-All checkouts compute the same view from the same logs.
+All checkouts compute the same view, the refs they show, from the same logs.
 
 1. Every pushed value of a ref is an entry.
 2. An entry is hidden if a later push replaced it (see below).
@@ -172,9 +215,9 @@ Git fetches from it, not from the folder.
 
 ```
 HEAD, refs/…                      the combined view
-refs/syncfolder/logs/{ID}         the last complete log of each checkout
+refs/syncfolder/logs/{ID}         the last accepted log of each checkout
 refs/syncfolder/self              this checkout's own last log (see Copied checkouts)
-refs/syncfolder/tmp/{ID}          a fetched log until its objects are complete
+refs/syncfolder/tmp/{ID}          a fetched log until the cache accepts or drops it
 ```
 
 If a ref other than `HEAD` can't be stored there, only that ref is skipped, with a warning.
@@ -194,3 +237,58 @@ A copy at the same path with the same machine ID, such as in a cloned VM, keeps 
 The helper notices when the folder's log does not descend from `refs/syncfolder/self`, its own last log.
 The next push then takes a new ID and pushes the lost changes again.
 This works per ID: changes lost before the checkout's ID changes are not pushed again.
+
+## Garbage collection
+
+Garbage collection (GC) deletes objects no ref needs any more, such as a large file that was force-pushed away.
+It runs only when called, never on its own:
+`git-remote-syncfolder --gc [--expire={time}] [--confirm-uploads-done] [{remote}]`.
+`{time}` uses Git's date format, as in `git prune --expire`; the default is `2.weeks.ago`.
+GC needs Git 2.43 or newer, as older Git cannot walk past a missing commit.
+
+### What is garbage
+
+GC keeps everything reachable from:
+
+1. the accepted entries no push replaced: every view needs them;
+2. the entries a push replaced at or after `{time}`, by the date of the first push that replaced them.
+
+Garbage is what the entries replaced before `{time}` reach, except what GC keeps.
+Objects no accepted entry reaches are never garbage: they may belong to a log that has not synced yet.
+
+GC starts like a push: it refreshes the cache and repairs what the folder lost (see Partial sync).
+It then stops and names the refs unless the store holds everything the first group reaches:
+a walk cannot see past a missing object, so what lies below it would look like garbage.
+For the second group, GC keeps what the walk can still find.
+
+Both the kept objects and the garbage come from full walks.
+Excluding the kept values would shorten the walk, but Git may then still list objects they reach,
+such as a file deleted and later added again.
+
+### What GC changes
+
+GC combines the packs with this garbage (see Combining packs).
+Packs younger than `{time}` keep all their objects.
+An old pack with garbage usually has no cover yet, so the first run writes one,
+and a run at least a day later deletes the pack; GC says when.
+To free the space sooner, wait until the sync tool has uploaded the new pack, then run `--gc --confirm-uploads-done`.
+An old pack holding only garbage keeps nothing and goes at once.
+
+GC reports what it deleted and what a later run will delete.
+While old and new packs coexist, the folder needs room for both.
+
+### Why waiting `{time}` is safe
+
+GC judges garbage by its own view. An object it deletes could still matter to:
+
+- a machine that has not seen the replacing push yet: it still shows that entry as live;
+- a machine that pushed before seeing it: its push leaves out the objects below entries it saw as not replaced;
+- a copied checkout whose log another copy overwrote: the entries its pushes replaced are back
+  until its next push replaces them again (see Copied checkouts).
+
+All three need a view older than `{time}`, such as a machine offline that long,
+or a clock that is wrong by that much, since push dates come from the pushing computer.
+Even then, nothing is lost while a checkout has the objects:
+its next push restores them (see Partial sync).
+Until then, other machines show only the logs they can accept.
+

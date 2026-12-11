@@ -35,6 +35,13 @@ type cache struct {
 	lock   *os.File
 }
 
+// logCandidate is a fetched changed log until acceptAll decides it.
+type logCandidate struct {
+	id  string
+	tip string
+	evs []eventlog.Event
+}
+
 // state is a refreshed cache: all accepted events, their view, the folder tip
 // of the own log, whether this checkout was copied, and, by ref, a line for
 // each push target whose object has not synced yet.
@@ -191,9 +198,10 @@ func (c *cache) replaced(id, tip, folderTip string) bool {
 	return err != nil
 }
 
-// refresh takes each changed peer log whose objects are all present, then
-// computes and writes the combined view. A folder without a marker is new or
-// was gone, so its cache is forgotten: the next push starts from scratch.
+// refresh takes each changed peer log whose unreplaced entries' objects are
+// present, then computes and writes the combined view. A folder without a
+// marker is new or was gone, so its cache is forgotten: the next push starts
+// from scratch.
 func (c *cache) refresh() (*state, error) {
 	format, err := c.f.Format()
 	if err != nil {
@@ -238,18 +246,39 @@ func (c *cache) refresh() (*state, error) {
 	} else if err := os.Remove(alternates); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	// Fetch every changed log first, then decide them together, so logs that
+	// replace each other's entries do not have to arrive in one order.
+	var candidates []logCandidate
+	var tmp []string
 	for _, id := range ids {
 		tip, err := folderTips[id], tipErrs[id]
 		if id == c.self {
 			st.ownTip = tip
 		}
 		if err == nil && tip != "" && tip != tips[id] {
-			if tip, err = c.accept(id, logs); err == nil {
-				tips[id] = tip
+			var evs []eventlog.Event
+			var got string
+			if got, evs, err = c.fetchLog(id); err == nil {
+				candidates = append(candidates, logCandidate{id, got, evs})
 			}
+			tmp = append(tmp, "refs/syncfolder/tmp/"+id)
 		}
 		if err != nil {
 			c.warn("keeping the earlier state of checkout %s: %v", id, err)
+		}
+	}
+	defer c.dropRefs(tmp)
+	accepted, err := c.acceptAll(logs, candidates)
+	if err != nil {
+		return nil, err
+	}
+	for _, cand := range candidates {
+		if evs, ok := accepted[cand.id]; ok {
+			if _, err := c.Run("update-ref", logsPrefix+cand.id, cand.tip); err != nil {
+				return nil, err
+			}
+			logs[cand.id] = evs
+			tips[cand.id] = cand.tip
 		}
 	}
 	if st.split, err = c.checkSelf(own.self, tips[c.self]); err != nil {
@@ -336,52 +365,113 @@ func (c *cache) missing(v eventlog.View) (map[eventlog.RefName]string, error) {
 	lines := map[eventlog.RefName]string{}
 	for ref, value := range targets {
 		if oid, ok := value.OID(); ok && absent[oid.String()] {
-			lines[ref] = fmt.Sprintf("%s: the objects of %s have not synced yet; try again later",
-				Sanitize(shortRef(ref.String())), abbrev(oid.String()))
+			lines[ref] = missingLine(ref, oid.String())
 		}
 	}
 	return lines, nil
 }
 
-// accept fetches the log of checkout id and takes it once all its values are present.
-func (c *cache) accept(id string, logs map[string][]eventlog.Event) (string, error) {
-	tmp := "refs/syncfolder/tmp/" + id
-	defer c.Run("update-ref", "-d", tmp)
-	if _, err := c.Run("-c", "fetch.unpackLimit=1", "fetch", "-q", "--no-tags", "--no-write-fetch-head", c.f.Path(id+".git"), "+refs/syncfolder/log:"+tmp); err != nil {
-		return "", err
-	}
-	tip, err := c.Run("rev-parse", tmp)
+// fetchLog fetches the folder's log of checkout id and parses it. fetch-pack
+// leaves the cache's dangling refs alone, which a fetch would validate.
+func (c *cache) fetchLog(id string) (tip string, evs []eventlog.Event, err error) {
+	out, err := c.Run("-c", "fetch.unpackLimit=1", "fetch-pack", "-q", "--no-progress", c.f.Path(id+".git"), "refs/syncfolder/log")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	evs, err := c.log(id, tip)
-	if err != nil {
-		return "", err
+	for line := range strings.Lines(out) {
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 2 && fields[1] == "refs/syncfolder/log":
+			tip = fields[0]
+		case len(fields) == 2 && fields[0] == "keep":
+			// fetch-pack kept its pack for a caller that updates refs; we do.
+			keep := filepath.Join(c.dir, "objects", "pack", "pack-"+fields[1]+".keep")
+			if err := os.Remove(keep); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", nil, err
+			}
+		}
 	}
+	if tip == "" {
+		return "", nil, fmt.Errorf("checkout %s has no log", id)
+	}
+	if _, err := c.Run("update-ref", "refs/syncfolder/tmp/"+id, tip); err != nil {
+		return "", nil, err
+	}
+	evs, err = c.log(id, tip)
+	return tip, evs, err
+}
+
+// acceptAll decides the fetched logs together as a greatest fixpoint: a tried
+// log drops if it lacks objects of entries that no accepted or still-tried log
+// replaces. A dropped log keeps its earlier accepted version.
+func (c *cache) acceptAll(logs map[string][]eventlog.Event, candidates []logCandidate) (map[string][]eventlog.Event, error) {
+	// Only values not accepted before need their objects; the repair handles
+	// accepted ones that went missing.
 	var known []eventlog.Event
 	for _, evs := range logs {
 		known = append(known, evs...)
 	}
-	// Only values not accepted before need their objects; the repair handles
-	// accepted ones that went missing.
 	old := kept(known)
 	have, err := present(c.Repo, old)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	fresh := slices.DeleteFunc(kept(evs), func(id string) bool {
-		_, found := slices.BinarySearch(old, id)
-		return found
+	tried := map[string][]eventlog.Event{}
+	for _, cand := range candidates {
+		tried[cand.id] = cand.evs
+	}
+	for len(tried) > 0 {
+		effective := make(map[string][]eventlog.Event, len(logs)+len(tried))
+		maps.Copy(effective, logs)
+		maps.Copy(effective, tried)
+		var events []eventlog.Event
+		for _, evs := range effective {
+			events = append(events, evs...)
+		}
+		replaced := eventlog.Replaced(events)
+		var dropped []string
+		for id, evs := range tried {
+			fresh := slices.DeleteFunc(unreplaced(evs, replaced), func(id string) bool {
+				_, found := slices.BinarySearch(old, id)
+				return found
+			})
+			in := asLines(fresh) + negated(have)
+			if _, err := c.Pipe(in, "rev-list", "--objects", "--quiet", "--stdin"); err != nil {
+				c.warn("keeping the earlier state of checkout %s: objects not (yet) complete: %v", id, err)
+				dropped = append(dropped, id)
+			}
+		}
+		if len(dropped) == 0 {
+			break
+		}
+		for _, id := range dropped {
+			delete(tried, id)
+		}
+	}
+	return tried, nil
+}
+
+// eachEntry calls visit for every change with its replacement date, if any.
+func eachEntry(evs []eventlog.Event, replaced map[eventlog.EntryKey]int64, visit func(eventlog.Change, int64, bool)) {
+	for _, ev := range evs {
+		for _, ch := range ev.Changes {
+			date, isReplaced := replaced[eventlog.EntryKey{Event: ev.ID, Ref: ch.Ref.String()}]
+			visit(ch, date, isReplaced)
+		}
+	}
+}
+
+// unreplaced returns the distinct object values of evs' unreplaced entries.
+func unreplaced(evs []eventlog.Event, replaced map[eventlog.EntryKey]int64) []string {
+	var values []string
+	eachEntry(evs, replaced, func(ch eventlog.Change, _ int64, isReplaced bool) {
+		if !isReplaced {
+			if oid, ok := ch.Value.OID(); ok {
+				values = append(values, oid.String())
+			}
+		}
 	})
-	in := asLines(fresh) + negated(have)
-	if _, err := c.Pipe(in, "rev-list", "--objects", "--quiet", "--stdin"); err != nil {
-		return "", fmt.Errorf("objects not (yet) complete: %w", err)
-	}
-	if _, err := c.Run("update-ref", logsPrefix+id, tip); err != nil {
-		return "", err
-	}
-	logs[id] = evs
-	return tip, nil
+	return slices.Compact(slices.Sorted(slices.Values(values)))
 }
 
 // checkSelf moves refs/syncfolder/self from self to the own log if that
@@ -583,6 +673,12 @@ func shortRef(ref string) string {
 	return strings.TrimPrefix(ref, "refs/heads/")
 }
 
+// missingLine reports the objects of ref's value as not synced yet.
+func missingLine(ref eventlog.RefName, oid string) string {
+	return fmt.Sprintf("%s: the objects of %s have not synced yet; try again later",
+		Sanitize(shortRef(ref.String())), abbrev(oid))
+}
+
 // abbrev shortens an object id to its first seven characters.
 func abbrev(oid string) string {
 	if len(oid) > 7 {
@@ -604,12 +700,12 @@ func revs(evs []eventlog.Event) string {
 	return b.String()
 }
 
-// kept returns the distinct values of the accepted events evs whose objects,
-// with everything they reach, the store must keep: all of them, replaced ones
-// included, as nothing deletes objects. Accepting a log, writing a push, the
-// repair and the fetch hint all rely on this one definition.
+// kept returns the distinct object values of entries in evs that no event in
+// evs replaces: the values whose objects, with everything they reach, the
+// store must keep. GC may delete the objects of replaced entries. Accepting a
+// log, writing a push, the repair and the fetch hint rely on this definition.
 func kept(evs []eventlog.Event) []string {
-	return slices.Compact(slices.Sorted(slices.Values(strings.Fields(revs(evs)))))
+	return unreplaced(evs, eventlog.Replaced(evs))
 }
 
 // negated lists ids as rev-list input lines that exclude them.

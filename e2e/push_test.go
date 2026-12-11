@@ -1345,9 +1345,10 @@ func TestPushDoesNotUploadUnsyncedObjects(t *testing.T) {
 	}
 }
 
-// TestFetchOfLostHistoryHints: a fetch that fails on history lost below a
-// present tip names the repair.
-func TestFetchOfLostHistoryHints(t *testing.T) {
+// TestFetchOfLostHistoryFails: a fetch that fails on history lost below a
+// present tip fails in the transfer; only missing kept values warn, so fetches
+// stay cheap.
+func TestFetchOfLostHistoryFails(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
@@ -1375,8 +1376,8 @@ func TestFetchOfLostHistoryHints(t *testing.T) {
 	if !strings.Contains(stderr, "upload-pack") || strings.Contains(stderr, ": the objects of ") {
 		t.Fatalf("fetch did not fail in the transfer:\n%s", stderr)
 	}
-	if !strings.Contains(stderr, "objects of earlier pushes have not synced yet") || strings.Count(stderr, lostHint) != 1 {
-		t.Fatalf("fetch does not warn of y with the hint once:\n%s", stderr)
+	if strings.Contains(stderr, "objects of earlier pushes have not synced yet") || strings.Contains(stderr, lostHint) {
+		t.Fatalf("fetch walked below the present tip to warn:\n%s", stderr)
 	}
 }
 
