@@ -34,6 +34,8 @@ objects/pack/                              shared objects
   (`{hostname}:{path}`).
 - The plain branches in a checkout repo are only a snapshot for recovery.
   The helper does not read them.
+- After each push, the checkout repacks its repo geometrically (`git repack --geometric=2`),
+  so its file count stays bounded.
 
 A push is one commit on one ref.
 So it arrives completely or not at all.
@@ -43,6 +45,8 @@ So it arrives completely or not at all.
 The sync tool may deliver a log before its objects.
 The helper uses a checkout's log only once all its objects are present.
 Until then, it keeps using the last complete one.
+A folder log whose commits have not all synced yet does not mean the folder was replaced.
+Only a missing log, or a complete one without the cached log, resets the cache.
 If objects of an accepted log go missing, the helper keeps the refs.
 Until they are back, a fetch or push that needs them fails, naming each ref.
 

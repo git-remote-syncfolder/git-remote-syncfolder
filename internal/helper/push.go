@@ -272,6 +272,9 @@ func (h *helper) record(c git.Repo, format, ownTip string, ev eventlog.Event, po
 	if err := h.f.Compact(h.self, format); err != nil {
 		h.warn("push recorded, but combining packs failed: %v", err)
 	}
+	if err := h.f.RepackCheckout(h.self); err != nil {
+		h.warn("push recorded, but repacking the checkout failed: %v", err)
+	}
 	if err := h.refresh(); err != nil {
 		h.warn("push recorded, but refreshing the cache failed: %v", err)
 	} else {

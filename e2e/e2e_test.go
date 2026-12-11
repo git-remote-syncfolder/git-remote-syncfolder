@@ -331,28 +331,41 @@ func syncBoth(t *testing.T, a, b string) {
 	}
 }
 
-// syncDeletions removes from dst the pack files that src lacks, as a sync tool
-// propagating deletions would; it copies nothing.
+// syncDeletions removes from dst the pack files that src lacks in the store
+// and in every checkout repo, as a sync tool propagating deletions would; it
+// copies nothing.
 func syncDeletions(t *testing.T, src, dst string) {
 	t.Helper()
-	dir := filepath.Join(dst, "objects", "pack")
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return
-	}
+	err := filepath.WalkDir(dst, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() || filepath.Base(path) != "pack" || filepath.Base(filepath.Dir(path)) != "objects" {
+			return nil
+		}
+		rel, err := filepath.Rel(dst, path)
+		if err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(src, rel, e.Name())); !errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(path, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(src, "objects", "pack", e.Name())); !errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -1556,6 +1569,41 @@ func TestRecreatedFolderWithStalePeer(t *testing.T) {
 	c.clone(w)
 	if out, err := w.run(c.work, "git", "cat-file", "-e", lost+"^{commit}"); err != nil {
 		t.Fatalf("lost commit missing from the recreated folder: %s", out)
+	}
+}
+
+// TestFolderRestoredFromBackup: a folder restored from an older copy holds a
+// peer log older than the cached one, so the cache follows the folder.
+func TestFolderRestoredFromBackup(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	old := w.pushCommit(a, "x")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	w.git(b.work, "checkout", "-b", "feat")
+	w.commit(b, "feat")
+	w.git(b.work, "push", "origin", "feat")
+	backup := filepath.Join(t.TempDir(), "backup")
+	if err := os.CopyFS(backup, os.DirFS(b.folder)); err != nil {
+		t.Fatal(err)
+	}
+
+	w.sync(b.folder, a.folder)
+	w.pushCommit(a, "y")
+	w.sync(a.folder, b.folder)
+	w.git(b.work, "fetch", "origin")
+
+	if err := os.RemoveAll(b.folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(b.folder, os.DirFS(backup)); err != nil {
+		t.Fatal(err)
+	}
+	w.git(b.work, "fetch", "origin")
+	if got := w.revParse(b.work, "origin/main"); got != old {
+		t.Fatalf("origin/main = %s, want the backup's %s", got, old)
 	}
 }
 

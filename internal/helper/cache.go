@@ -142,9 +142,10 @@ func (c *cache) ownRefs() (cacheRefs, error) {
 	return r, nil
 }
 
-// stale reports whether the folder lacks a log the cache holds, so the folder
-// was replaced and the cache's refs may name objects that are gone; folder
-// maps each checkout ID to its log tip in the folder.
+// stale reports whether the folder's logs no longer contain the cache's, so
+// the folder was replaced and the cache's refs may name objects that are gone;
+// an incomplete folder log is not stale. folder maps each checkout ID to its
+// log tip in the folder.
 func (c *cache) stale(own cacheRefs, folder map[string]string) bool {
 	tips := maps.Clone(own.logs)
 	if own.self != "" {
@@ -158,14 +159,31 @@ func (c *cache) stale(own cacheRefs, folder map[string]string) bool {
 			}
 			continue
 		}
-		if folder[id] == tip {
-			continue
-		}
-		if _, err := c.f.Repo(id).Run("cat-file", "-e", tip+"^{commit}"); err != nil {
+		if folder[id] != tip && c.replaced(id, tip, folder[id]) {
 			return true
 		}
 	}
 	return false
+}
+
+// replaced reports whether the folder's log of checkout id, at folderTip, is
+// known not to contain tip, the log the cache accepted. A log whose commits
+// have not all synced yet is not replaced: a checkout combines the packs of
+// its push records, so some may be missing for a while.
+func (c *cache) replaced(id, tip, folderTip string) bool {
+	if folderTip == "" {
+		// Without a folder log, only a copy in the folder's own repo counts:
+		// the cache's own copy would always be found.
+		_, err := c.f.Repo(id).Run("cat-file", "-e", tip+"^{commit}")
+		return err != nil
+	}
+	// The cache holds its own copy of the accepted log.
+	r := c.f.Repo(id).With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(c.dir, "objects"))
+	if _, err := r.Run("rev-list", "--quiet", folderTip); err != nil {
+		return false
+	}
+	_, err := r.Run("merge-base", "--is-ancestor", tip, folderTip)
+	return err != nil
 }
 
 // refresh takes each changed peer log whose objects are all present, then

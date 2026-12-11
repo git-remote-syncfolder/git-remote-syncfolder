@@ -1128,6 +1128,87 @@ func TestAlternatingPushesKeepPacksSmall(t *testing.T) {
 	}
 }
 
+// TestCheckoutPackDeletionBeforeMergedPack: a checkout combines its record
+// packs too, so a peer may see their deletions before the merged pack; it keeps
+// its cached state until the pack arrives.
+func TestCheckoutPackDeletionBeforeMergedPack(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	b.init(w, sha1)
+	w.pushCommit(a, "base")
+	id := w.cfg(a, "remote.origin.syncfolderid")
+	w.sync(a.folder, b.folder)
+	w.git(b.work, "fetch", "origin")
+
+	var last string
+	const pushes = 24
+	for i := range pushes {
+		last = w.pushCommit(a, fmt.Sprintf("c%d", i))
+		if i == 7 {
+			w.sync(a.folder, b.folder)
+			w.git(b.work, "fetch", "origin")
+		}
+	}
+	beforeMain := w.revParse(b.work, "origin/main")
+
+	packs := func(folder string) []string {
+		names, err := filepath.Glob(filepath.Join(folder, id+".git", "objects", "pack", "*.pack"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range names {
+			names[i] = filepath.Base(names[i])
+		}
+		return names
+	}
+	aPacks := packs(a.folder)
+	var deleted []string
+	for _, name := range packs(b.folder) {
+		if !slices.Contains(aPacks, name) {
+			deleted = append(deleted, name)
+		}
+	}
+	if len(deleted) == 0 {
+		t.Fatal("A deleted no record pack that B still has")
+	}
+
+	// Deliver the deletions and A's logs, but no objects at all.
+	syncDeletions(t, a.folder, b.folder)
+	syncTree(t, a.folder, b.folder, func(rel string) bool {
+		return !strings.HasPrefix(rel, "objects/") && !strings.Contains(rel, "/objects/")
+	}, nil)
+	_, stderr, err := w.gitSplit(b.work, "fetch", "origin")
+	if err != nil {
+		if !strings.Contains(stderr, "have not synced yet") {
+			t.Fatalf("fetch after record deletions: %v\n%s", err, stderr)
+		}
+	} else {
+		switch got := w.revParse(b.work, "origin/main"); got {
+		case beforeMain:
+		case last:
+			for line := range strings.Lines(w.git(b.work, "rev-list", "--objects", "--missing=print", last)) {
+				if strings.HasPrefix(line, "?") {
+					t.Fatalf("fetch succeeded with a missing object: %s", line)
+				}
+			}
+		default:
+			t.Fatalf("origin/main = %s, want %s or %s", got, beforeMain, last)
+		}
+	}
+
+	// The full sync repairs the record and the history.
+	w.sync(a.folder, b.folder)
+	w.git(b.work, "fetch", "origin")
+	if got := w.revParse(b.work, "origin/main"); got != last {
+		t.Fatalf("origin/main = %s, want %s", got, last)
+	}
+	if got := strings.TrimSpace(w.git(b.work, "rev-list", "--count", "origin/main")); got != fmt.Sprint(pushes+1) {
+		t.Fatalf("origin/main has %s commits, want %d", got, pushes+1)
+	}
+}
+
 // TestDeletionBeforeMergedPack delivers a peer's pack deletions before the
 // merged pack that holds those objects, then the rest.
 func TestDeletionBeforeMergedPack(t *testing.T) {
@@ -1140,11 +1221,17 @@ func TestDeletionBeforeMergedPack(t *testing.T) {
 	w.sync(a.folder, b.folder)
 	b.clone(w)
 
-	// Push until compaction deletes packs that B still has.
+	// Push until compaction deletes packs that B still has. B syncs and
+	// fetches once in the middle, so it keeps packs that A later merges and
+	// deletes, among them the objects of the push B last accepted.
 	var last string
 	const pushes = 24
 	for i := range pushes {
 		last = w.pushCommit(a, fmt.Sprintf("c%d", i))
+		if i == 7 {
+			w.sync(a.folder, b.folder)
+			w.git(b.work, "fetch", "origin")
+		}
 	}
 	aPacks := storePacks(t, a.folder)
 	var deleted []string

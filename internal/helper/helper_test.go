@@ -196,6 +196,179 @@ func TestPushThenListFromAnotherCheckout(t *testing.T) {
 	}
 }
 
+// looseObjects returns the IDs of a checkout repo's loose objects.
+func looseObjects(t *testing.T, own string) map[string]bool {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(own, "objects", "[0-9a-f][0-9a-f]", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.IsDir() {
+			ids[filepath.Base(filepath.Dir(path))+filepath.Base(path)] = true
+		}
+	}
+	return ids
+}
+
+// packedObjects returns the IDs of a checkout repo's packed objects.
+func packedObjects(t *testing.T, own string) map[string]bool {
+	t.Helper()
+	idxs, err := filepath.Glob(filepath.Join(own, "objects", "pack", "*.idx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, idx := range idxs {
+		for line := range strings.Lines(gitIn(t, own, "--git-dir="+own, "verify-pack", "-v", idx)) {
+			if f := strings.Fields(line); len(f) >= 2 && (len(f[0]) == 40 || len(f[0]) == 64) {
+				ids[f[0]] = true
+			}
+		}
+	}
+	return ids
+}
+
+// TestPushesKeepCheckoutRepoSmall: each push repacks the checkout repo, so
+// nothing stays loose and its pack count stays bounded.
+func TestPushesKeepCheckoutRepoSmall(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			root := isolate(t)
+			f := folder.Folder(filepath.Join(root, "folder"))
+			a := newCheckout(t, filepath.Join(root, "a"), string(f), "--object-format="+format)
+			const pushes = 32
+			for i := range pushes {
+				a.commit(fmt.Sprintf("c%d", i))
+				a.mustPush(branch("main"))
+			}
+			own := f.Path(a.id() + ".git")
+			if loose := looseObjects(t, own); len(loose) != 0 {
+				t.Errorf("%d loose objects after %d pushes, want none", len(loose), pushes)
+			}
+			main := gitIn(t, root, "--git-dir="+own, "rev-parse", "refs/heads/main")
+			if packedObjects(t, own)[main] {
+				t.Errorf("checkout pack copied the store's object %s", main)
+			}
+			if bitmaps, err := filepath.Glob(filepath.Join(own, "objects", "pack", "*.bitmap")); err != nil || len(bitmaps) != 0 {
+				t.Errorf("checkout packs have bitmaps: %v, %v", bitmaps, err)
+			}
+			packs, err := filepath.Glob(filepath.Join(own, "objects", "pack", "*.pack"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(packs) > 10 {
+				t.Errorf("%d packs after %d pushes, want at most 10", len(packs), pushes)
+			}
+		})
+	}
+}
+
+// TestCompactCheckoutPacksOldLooseRecords: the maintenance after a push packs
+// and prunes loose records written by an older version.
+func TestCompactCheckoutPacksOldLooseRecords(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := folder.Folder(filepath.Join(root, "folder"))
+	a := newCheckout(t, filepath.Join(root, "a"), string(f))
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	own := f.Path(a.id() + ".git")
+
+	// Simulate an older helper: one more event commit, still loose, on the log.
+	tree := gitIn(t, root, "--git-dir="+own, "hash-object", "-t", "tree", "--stdin")
+	tip := gitIn(t, root, "--git-dir="+own, "rev-parse", "refs/syncfolder/log")
+	old := gitIn(t, root, "--git-dir="+own, "commit-tree", tree, "-p", tip, "-m", "refs/heads/main updated to "+x)
+	gitIn(t, root, "--git-dir="+own, "update-ref", "refs/syncfolder/log", old)
+
+	a.commit("y")
+	a.mustPush(branch("main"))
+	if !packedObjects(t, own)[old] {
+		t.Fatal("old loose record was not packed")
+	}
+	if looseObjects(t, own)[old] {
+		t.Fatal("old loose record was not pruned")
+	}
+}
+
+// TestCacheKeepsLogsAfterGC: the cache copies accepted logs from the checkout
+// repos, so gc keeps them readable while the store's objects are missing.
+func TestCacheKeepsLogsAfterGC(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := folder.Folder(filepath.Join(root, "folder"))
+	a, b := newCheckout(t, filepath.Join(root, "a"), string(f)), newCheckout(t, filepath.Join(root, "b"), string(f))
+	for i := range 3 {
+		a.commit(fmt.Sprintf("c%d", i))
+		a.mustPush(branch("main"))
+		b.list()
+	}
+	cache := git.Bare(filepath.Join(b.dir, ".git", "syncfolder", b.id()))
+	if _, err := cache.Run("gc", "--prune=now"); err != nil {
+		t.Fatal(err)
+	}
+	aside := filepath.Join(root, "objects-aside")
+	if err := os.Rename(f.Path("objects"), aside); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Rename(aside, f.Path("objects"))
+
+	h := b.session()
+	defer h.close()
+	if err := h.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.st.events) != 3 {
+		t.Fatalf("events after gc without the store = %d, want 3", len(h.st.events))
+	}
+}
+
+// TestCacheResetsWhenCheckoutLogIsGone: without a folder log, only a copy in
+// the checkout's own repo counts, so a removed repo, or one recreated without
+// its log, resets the cache, although the cache holds the log itself.
+func TestCacheResetsWhenCheckoutLogIsGone(t *testing.T) {
+	t.Parallel()
+	for _, recreate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recreate=%v", recreate), func(t *testing.T) {
+			t.Parallel()
+			root := isolate(t)
+			f := folder.Folder(filepath.Join(root, "folder"))
+			a, b := newCheckout(t, filepath.Join(root, "a"), string(f)), newCheckout(t, filepath.Join(root, "b"), string(f))
+			a.commit("x")
+			a.mustPush(branch("main"))
+			b.list()
+
+			format, err := f.Format()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(f.Path(a.id() + ".git")); err != nil {
+				t.Fatal(err)
+			}
+			if recreate {
+				if err := f.InitCheckout(a.id(), format); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := b.session()
+			defer h.close()
+			if err := h.refresh(); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.st.events) != 0 || len(h.st.view.Refs) != 0 {
+				t.Fatalf("cache kept %d events and %d refs after the checkout's log vanished", len(h.st.events), len(h.st.view.Refs))
+			}
+		})
+	}
+}
+
 func TestConcurrentPushesConflict(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)

@@ -189,6 +189,13 @@ func (f Folder) InitCheckout(id, format string) error {
 	return os.WriteFile(alternates, []byte("../../objects\n"), 0o666)
 }
 
+// RepackCheckout rolls the checkout repo's loose objects and packs into a
+// geometric series, using only its own objects and no bitmaps.
+func (f Folder) RepackCheckout(id string) error {
+	_, err := git.Bare(f.Path(id+".git")).Run("repack", "--geometric=2", "-d", "-l", "-q", "--no-write-bitmap-index")
+	return err
+}
+
 // RemoveLocks deletes stale *.lock files left by a crash in a repo.
 func RemoveLocks(dir string) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
