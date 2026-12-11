@@ -210,18 +210,44 @@ func (f Folder) WritePack(g git.Repo, dir, revs string) error {
 	if err != nil {
 		return err
 	}
+	return f.storePack(dir, hash)
+}
+
+// storePack moves a staged pack into the store, the index last. An existing
+// copy is kept only if it is complete and content-verified; a staged file it
+// lacks is still moved in.
+func (f Folder) storePack(dir, hash string) error {
 	empty, err := packEmpty(filepath.Join(dir, "pack-"+hash+".pack"))
 	if err != nil {
 		return err
 	}
+	name := "pack-" + hash + ".pack"
+	keep := false
+	if !empty {
+		if _, err := os.Stat(f.Path("objects", "pack", name)); err == nil {
+			hashLen := len(hash) / 2
+			if newHash := hashFor(hashLen); newHash != nil {
+				if _, complete := f.readPack(name, hashLen, newHash); complete {
+					keep = f.verifyPack(name, hashLen, newHash)
+				}
+			}
+		}
+	}
 	for _, ext := range []string{".pack", ".rev", ".idx"} {
 		name := "pack-" + hash + ext
 		src, dst := filepath.Join(dir, name), f.Path("objects", "pack", name)
-		move := os.Rename
-		if _, err := os.Stat(dst); err == nil || empty {
-			move = func(src, _ string) error { return os.Remove(src) }
+		drop := empty
+		if keep {
+			_, err := os.Stat(dst)
+			drop = err == nil
 		}
-		if err := move(src, dst); err != nil {
+		if drop {
+			if err := os.Remove(src); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.Rename(src, dst); err != nil {
 			return err
 		}
 	}

@@ -2,9 +2,12 @@ package e2e_test
 
 import (
 	"bytes"
+	"fmt"
 	"maps"
+	"math/bits"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -984,4 +987,209 @@ func TestImportIndexPackFailure(t *testing.T) {
 	if w.logTip(b) != before {
 		t.Fatal("failed import recorded an event")
 	}
+}
+
+// storePacks lists the pack file names in a folder replica's store.
+func storePacks(t *testing.T, folder string) []string {
+	t.Helper()
+	names, err := filepath.Glob(filepath.Join(folder, "objects", "pack", "*.pack"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range names {
+		names[i] = filepath.Base(names[i])
+	}
+	slices.Sort(names)
+	return names
+}
+
+// storePackTiers returns the number of store packs per size tier.
+func storePackTiers(t *testing.T, folder string) map[int]int {
+	t.Helper()
+	tiers := map[int]int{}
+	for _, name := range storePacks(t, folder) {
+		info, err := os.Stat(filepath.Join(folder, "objects", "pack", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tiers[(bits.Len64(uint64(info.Size()))-1)/3]++
+	}
+	return tiers
+}
+
+func storePackCount(t *testing.T, folder string) int { return len(storePacks(t, folder)) }
+
+// checkStore fails unless the store has about eight packs per size tier and
+// stays below Git's auto-pack limit; a merge's inputs linger until the next run.
+func checkStore(t *testing.T, folder, when string) {
+	t.Helper()
+	for tier, n := range storePackTiers(t, folder) {
+		if n > 10 {
+			t.Fatalf("%s: tier %d has %d packs", when, tier, n)
+		}
+	}
+	if n := storePackCount(t, folder); n > 50 {
+		t.Fatalf("%s: %d packs", when, n)
+	}
+}
+
+// TestManyPushesKeepPacksSmall: each push combines packs, so many pushes leave
+// few packs while a fresh clone still gets the whole history.
+func TestManyPushesKeepPacksSmall(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	const pushes = 40
+	var last string
+	merged, deleted := false, false
+	for i := range pushes {
+		before := storePacks(t, a.folder)
+		last = w.pushCommit(a, fmt.Sprintf("c%d", i))
+		after := storePacks(t, a.folder)
+		added := 0
+		for _, name := range after {
+			if !slices.Contains(before, name) {
+				added++
+			}
+		}
+		if added > 1 {
+			merged = true
+		}
+		for _, name := range before {
+			if !slices.Contains(after, name) {
+				deleted = true
+			}
+		}
+		checkStore(t, a.folder, fmt.Sprintf("after push %d", i+1))
+	}
+	if !merged || !deleted {
+		t.Fatalf("pushes merged = %v, deleted = %v, want both", merged, deleted)
+	}
+
+	b := w.machine("b")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+	if got := w.revParse(b.work, "HEAD"); got != last {
+		t.Fatalf("clone HEAD = %s, want %s", got, last)
+	}
+	if got := strings.TrimSpace(w.git(b.work, "rev-list", "--count", "HEAD")); got != fmt.Sprint(pushes) {
+		t.Fatalf("clone has %s commits, want %d", got, pushes)
+	}
+
+	// A later push still fetches into the existing checkout.
+	next := w.pushCommit(a, "later")
+	w.sync(a.folder, b.folder)
+	w.git(b.work, "fetch", "origin")
+	if got := w.revParse(b.work, "origin/main"); got != next {
+		t.Fatalf("origin/main = %s, want %s", got, next)
+	}
+	checkStore(t, a.folder, "after a later push")
+}
+
+// TestAlternatingPushesKeepPacksSmall: two checkouts pushing in turn keep their
+// stores small and still agree on the full history.
+func TestAlternatingPushesKeepPacksSmall(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	a.init(w, sha1)
+	w.pushCommit(a, "base")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	const rounds = 10
+	for i := range rounds {
+		w.pushCommit(a, fmt.Sprintf("a%d", i))
+		checkStore(t, a.folder, fmt.Sprintf("after a's push %d", i+1))
+		w.sync(a.folder, b.folder)
+		w.git(b.work, "fetch", "origin")
+		w.git(b.work, "merge", "--ff-only", "origin/main")
+
+		w.pushCommit(b, fmt.Sprintf("b%d", i))
+		checkStore(t, b.folder, fmt.Sprintf("after b's push %d", i+1))
+		w.sync(b.folder, a.folder)
+		w.git(a.work, "fetch", "origin")
+		w.git(a.work, "merge", "--ff-only", "origin/main")
+	}
+
+	mainA, mainB := w.revParse(a.work, "origin/main"), w.revParse(b.work, "origin/main")
+	if mainA != mainB {
+		t.Fatalf("checkouts disagree on main: %s vs %s", mainA, mainB)
+	}
+	c := w.machine("c")
+	w.sync(a.folder, c.folder)
+	c.clone(w)
+	if got := w.revParse(c.work, "HEAD"); got != mainA {
+		t.Fatalf("clone HEAD = %s, want %s", got, mainA)
+	}
+	if got := strings.TrimSpace(w.git(c.work, "rev-list", "--count", "HEAD")); got != fmt.Sprint(1+2*rounds) {
+		t.Fatalf("clone has %s commits, want %d", got, 1+2*rounds)
+	}
+}
+
+// TestDeletionBeforeMergedPack delivers a peer's pack deletions before the
+// merged pack that holds those objects, then the rest.
+func TestDeletionBeforeMergedPack(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.machine("a")
+	a.init(w, sha1)
+	w.pushCommit(a, "base")
+	b := w.machine("b")
+	w.sync(a.folder, b.folder)
+	b.clone(w)
+
+	// Push until compaction deletes packs that B still has.
+	var last string
+	const pushes = 24
+	for i := range pushes {
+		last = w.pushCommit(a, fmt.Sprintf("c%d", i))
+	}
+	aPacks := storePacks(t, a.folder)
+	var deleted []string
+	for _, name := range storePacks(t, b.folder) {
+		if !slices.Contains(aPacks, name) {
+			deleted = append(deleted, name)
+		}
+	}
+	if len(deleted) == 0 {
+		t.Fatal("A deleted no pack that B still has")
+	}
+
+	// Deliver the deletions and A's log, but not the new packs.
+	beforeMain := w.revParse(b.work, "origin/main")
+	syncDeletions(t, a.folder, b.folder)
+	syncTree(t, a.folder, b.folder, func(rel string) bool {
+		return !strings.HasPrefix(rel, "objects/pack/")
+	}, nil)
+	_, stderr, err := w.gitSplit(b.work, "fetch", "origin")
+	if err != nil {
+		if !strings.Contains(stderr, "have not synced yet") {
+			t.Fatalf("fetch after deletions: %v\n%s", err, stderr)
+		}
+	} else {
+		switch got := w.revParse(b.work, "origin/main"); got {
+		case beforeMain:
+		case last:
+			for line := range strings.Lines(w.git(b.work, "rev-list", "--objects", "--missing=print", last)) {
+				if strings.HasPrefix(line, "?") {
+					t.Fatalf("fetch succeeded with a missing object: %s", line)
+				}
+			}
+		default:
+			t.Fatalf("origin/main = %s, want %s or %s", got, beforeMain, last)
+		}
+	}
+
+	// The full sync repairs any missing objects.
+	w.sync(a.folder, b.folder)
+	w.git(b.work, "fetch", "origin")
+	if got := w.revParse(b.work, "origin/main"); got != last {
+		t.Fatalf("origin/main = %s, want %s", got, last)
+	}
+	if got := strings.TrimSpace(w.git(b.work, "rev-list", "--count", "origin/main")); got != fmt.Sprint(pushes+1) {
+		t.Fatalf("origin/main has %s commits, want %d", got, pushes+1)
+	}
+	w.git(b.work, "fsck", "--no-progress")
 }

@@ -46,6 +46,25 @@ Until then, it keeps using the last complete one.
 If objects of an accepted log go missing, the helper keeps the refs.
 Until they are back, a fetch or push that needs them fails, naming each ref.
 
+## Combining packs
+
+A push writes one pack.
+After each push, a checkout combines the store's packs:
+
+- A pack is deleted if an earlier-ranked pack holds all its objects.
+  Packs rank by object count (most first), then by name.
+  Every deletion has a complete, content-verified cover holding all its objects and ranking strictly earlier.
+  So a deletion never loses an object, however stale the views were.
+- Only a pack whose whole content hashes to its trailer may cover, be deleted or be merged.
+- Packs are grouped by file size in powers of 8.
+  The lowest group with at least eight packs is merged into one; a run merges at most one group.
+  A merged pack's inputs go only on the next run, giving peers a chance to get it first.
+  If the deletions reach a peer first, it keeps its earlier state or sees objects as not synced yet, until the merged pack arrives.
+- Packs still syncing, or otherwise incomplete, are never merged or deleted.
+
+No object is ever deleted, so unreachable objects stay.
+To drop them, push everything to a new folder.
+
 ## Combining the logs
 
 All checkouts compute the same view from the same logs.

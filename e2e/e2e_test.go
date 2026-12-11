@@ -6,6 +6,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -326,6 +327,31 @@ func syncBoth(t *testing.T, a, b string) {
 			writeSyncFile(t, bp, ad)
 		case bok:
 			writeSyncFile(t, ap, bd)
+		}
+	}
+}
+
+// syncDeletions removes from dst the pack files that src lacks, as a sync tool
+// propagating deletions would; it copies nothing.
+func syncDeletions(t *testing.T, src, dst string) {
+	t.Helper()
+	dir := filepath.Join(dst, "objects", "pack")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(src, "objects", "pack", e.Name())); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
 		}
 	}
 }

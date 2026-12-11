@@ -269,6 +269,9 @@ func (h *helper) record(c git.Repo, format, ownTip string, ev eventlog.Event, po
 		os.RemoveAll(h.c.dir)
 		h.c = nil
 	}
+	if err := h.f.Compact(h.self, format); err != nil {
+		h.warn("push recorded, but combining packs failed: %v", err)
+	}
 	if err := h.refresh(); err != nil {
 		h.warn("push recorded, but refreshing the cache failed: %v", err)
 	} else {
