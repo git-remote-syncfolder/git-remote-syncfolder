@@ -54,6 +54,16 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// dataFolder resolves root to this version's folder.
+func dataFolder(t *testing.T, root string) folder.Folder {
+	t.Helper()
+	f, err := folder.Resolve(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 // checkout is a working repo with the remote origin on a folder.
 type checkout struct {
 	t           *testing.T
@@ -175,18 +185,24 @@ func TestPushThenListFromAnotherCheckout(t *testing.T) {
 			if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(id) || gitIn(t, a.dir, "config", "remote.origin.prune") != "true" {
 				t.Fatalf("checkout ID %q or prune not set", id)
 			}
-			for _, p := range []string{"README.txt", folder.MarkerPrefix + "v3-" + format, id + ".git/refs/syncfolder/log", id + ".git/refs/heads/main", id + ".git/refs/heads/feature"} {
-				if _, err := os.Stat(f.Path(p)); err != nil {
+			if _, err := os.Stat(filepath.Join(string(f), "README.txt")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(dataFolder(t, string(f)).Path()); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{id + ".git/refs/syncfolder/log", id + ".git/refs/heads/main", id + ".git/refs/heads/feature"} {
+				if _, err := os.Stat(dataFolder(t, string(f)).Path(p)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if head, _ := os.ReadFile(f.Path(id+".git", "HEAD")); string(head) != "ref: refs/heads/main\n" {
+			if head, _ := os.ReadFile(dataFolder(t, string(f)).Path(id+".git", "HEAD")); string(head) != "ref: refs/heads/main\n" {
 				t.Fatalf("checkout repo HEAD = %q", head)
 			}
 			if _, err := os.Stat(filepath.Join(a.dir, ".git", "syncfolder", id, "HEAD")); err != nil {
 				t.Fatal(err)
 			}
-			log := gitIn(t, root, "--git-dir="+f.Path(id+".git"), "log", "--format=%B", "refs/syncfolder/log")
+			log := gitIn(t, root, "--git-dir="+dataFolder(t, string(f)).Path(id+".git"), "log", "--format=%B", "refs/syncfolder/log")
 			if !strings.Contains(log, "HEAD updated to refs/heads/main\nrefs/heads/main updated to "+x) {
 				t.Fatalf("event message %q", log)
 			}
@@ -254,7 +270,7 @@ func TestPushesKeepCheckoutRepoSmall(t *testing.T) {
 				a.commit(fmt.Sprintf("c%d", i))
 				a.mustPush(branch("main"))
 			}
-			own := f.Path(a.id() + ".git")
+			own := dataFolder(t, string(f)).Path(a.id() + ".git")
 			if loose := looseObjects(t, own); len(loose) != 0 {
 				t.Errorf("%d loose objects after %d pushes, want none", len(loose), pushes)
 			}
@@ -285,7 +301,7 @@ func TestCompactCheckoutPacksOldLooseRecords(t *testing.T) {
 	a := newCheckout(t, filepath.Join(root, "a"), string(f))
 	x := a.commit("x")
 	a.mustPush(branch("main"))
-	own := f.Path(a.id() + ".git")
+	own := dataFolder(t, string(f)).Path(a.id() + ".git")
 
 	// Simulate an older helper: one more event commit, still loose, on the log.
 	tree := gitIn(t, root, "--git-dir="+own, "hash-object", "-t", "tree", "--stdin")
@@ -320,10 +336,10 @@ func TestCacheKeepsLogsAfterGC(t *testing.T) {
 		t.Fatal(err)
 	}
 	aside := filepath.Join(root, "objects-aside")
-	if err := os.Rename(f.Path("objects"), aside); err != nil {
+	if err := os.Rename(dataFolder(t, string(f)).Path("objects"), aside); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Rename(aside, f.Path("objects"))
+	defer os.Rename(aside, dataFolder(t, string(f)).Path("objects"))
 
 	h := b.session()
 	defer h.close()
@@ -350,11 +366,12 @@ func TestCacheResetsWhenCheckoutLogIsGone(t *testing.T) {
 			a.mustPush(branch("main"))
 			b.list()
 
-			format, err := f.Format()
+			data, err := folder.Resolve(string(f))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.RemoveAll(f.Path(a.id() + ".git")); err != nil {
+			format := data.Format()
+			if err := os.RemoveAll(data.Path(a.id() + ".git")); err != nil {
 				t.Fatal(err)
 			}
 			if recreate {
@@ -419,10 +436,10 @@ func TestPresenceCheckKeepsEarlierState(t *testing.T) {
 	a.mustPush(branch("main"))
 	expectRefs(t, b.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x})
 
-	before, _ := filepath.Glob(f.Path("objects", "pack", "*"))
+	before, _ := filepath.Glob(dataFolder(t, string(f)).Path("objects", "pack", "*"))
 	y := a.commit("y")
 	a.mustPush(branch("main"))
-	after, _ := filepath.Glob(f.Path("objects", "pack", "*"))
+	after, _ := filepath.Glob(dataFolder(t, string(f)).Path("objects", "pack", "*"))
 	added := slices.DeleteFunc(after, func(p string) bool { return slices.Contains(before, p) })
 	aside := filepath.Join(root, "aside")
 	os.Mkdir(aside, 0o777)
@@ -516,9 +533,9 @@ func TestCopiedCheckoutTakesNewID(t *testing.T) {
 	a2.mustPush(branch("main"))
 
 	// The sync tool lets the original's copy of the checkout repo win.
-	os.RemoveAll(f2.Path(id + ".git"))
-	copyTree(t, f1.Path(id+".git"), f2.Path(id+".git"))
-	copyTree(t, f1.Path("objects"), f2.Path("objects"))
+	os.RemoveAll(dataFolder(t, string(f2)).Path(id + ".git"))
+	copyTree(t, dataFolder(t, string(f1)).Path(id+".git"), dataFolder(t, string(f2)).Path(id+".git"))
+	copyTree(t, dataFolder(t, string(f1)).Path("objects"), dataFolder(t, string(f2)).Path("objects"))
 
 	expectRefs(t, a2.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y})
 	gitIn(t, a2.dir, "branch", "feature")
@@ -570,8 +587,8 @@ func TestCopiedCheckoutLostDeleteFreesName(t *testing.T) {
 
 	// The sync tool lets the original's older copy of the shared checkout repo
 	// win, losing the delete.
-	os.RemoveAll(f2.Path(id + ".git"))
-	copyTree(t, f1.Path(id+".git"), f2.Path(id+".git"))
+	os.RemoveAll(dataFolder(t, string(f2)).Path(id + ".git"))
+	copyTree(t, dataFolder(t, string(f1)).Path(id+".git"), dataFolder(t, string(f2)).Path(id+".git"))
 
 	a2.mustPush(pushSpec{"refs/heads/main", "refs/heads/tmp"})
 	refs := a2.list()
@@ -670,7 +687,7 @@ func TestPushSkipsUnwritablePlainRef(t *testing.T) {
 	a.commit("x")
 	a.mustPush(branch("main"))
 
-	own := f.Path(a.id() + ".git")
+	own := dataFolder(t, string(f)).Path(a.id() + ".git")
 	blocked := filepath.Join(own, "refs", "heads", "blocked")
 	if err := os.MkdirAll(blocked, 0o777); err != nil {
 		t.Fatal(err)
@@ -707,7 +724,7 @@ func TestStaleLocksDoNotBlockPush(t *testing.T) {
 	a := newCheckout(t, filepath.Join(root, "a"), string(f))
 	a.commit("x")
 	a.mustPush(branch("main"))
-	own := f.Path(a.id() + ".git")
+	own := dataFolder(t, string(f)).Path(a.id() + ".git")
 	for _, name := range []string{"refs/syncfolder/log.lock", "refs/heads/main.lock", "packed-refs.lock"} {
 		os.WriteFile(filepath.Join(own, name), nil, 0o666)
 	}
@@ -766,7 +783,7 @@ func TestEventNameRoundTrip(t *testing.T) {
 	id := a.id()
 
 	// The event commit is authored as <hostname>:<working tree>.
-	if got := gitIn(t, root, "--git-dir="+folder.Folder(f).Path(id+".git"), "log", "--format=%an", "-1", "refs/syncfolder/log"); got != want {
+	if got := gitIn(t, root, "--git-dir="+dataFolder(t, f).Path(id+".git"), "log", "--format=%an", "-1", "refs/syncfolder/log"); got != want {
 		t.Fatalf("author name = %q, want %q", got, want)
 	}
 	// Reading the log back fills Event.Name.
@@ -989,7 +1006,7 @@ func TestCachedUnreadablePeerLogIsSkipped(t *testing.T) {
 	b.list()
 
 	id := a.id()
-	repo := folder.Folder(f).Path(id + ".git")
+	repo := dataFolder(t, f).Path(id + ".git")
 	head := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "rev-parse", "refs/syncfolder/log"))
 	tree := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "rev-parse", head+"^{tree}"))
 	bad := strings.TrimSpace(gitIn(t, root, "--git-dir="+repo, "commit-tree", tree, "-m", "packed-refs updated to "+x))

@@ -1,4 +1,4 @@
-// Package folder is the synced folder's layout: format markers, README.txt, the
+// Package folder is the synced folder's layout: version folders, README.txt, the
 // shared object store and one checkout repo per checkout.
 package folder
 
@@ -17,7 +17,7 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
-// Folder is the path of a synced folder.
+// Folder is a version folder; the zero value means no version folder.
 type Folder string
 
 // readme is written once into a new folder.
@@ -34,12 +34,17 @@ var (
 // ValidID reports whether id is a checkout ID or seed.
 func ValidID(id string) bool { return checkoutID.MatchString(id) }
 
-// Path joins elem to the folder's path.
+// Path joins elem to the folder's path; the zero Folder's paths are "", which
+// never exist.
 func (f Folder) Path(elem ...string) string {
+	if f == "" {
+		return ""
+	}
 	return filepath.Join(append([]string{string(f)}, elem...)...)
 }
 
-// Repo returns the checkout repo of id.
+// Repo returns the checkout repo of id. Never call it on the zero Folder: Git
+// would use the current directory's repo.
 func (f Folder) Repo(id string) git.Repo { return git.Bare(f.Path(id + ".git")) }
 
 // entries lists the names in the folder matching keep; a missing folder is empty.
@@ -66,83 +71,97 @@ func (f Folder) IDs() ([]string, error) {
 	return names, err
 }
 
-// MarkerPrefix starts the name of the folder's format marker.
-const MarkerPrefix = "git-remote-syncfolder-marker-"
+// legacyMarkerPrefix marks folders made before version folders.
+const legacyMarkerPrefix = "git-remote-syncfolder-marker-"
 
-// markerName is the exact name of a format marker this version writes.
-func markerName(format string) string { return MarkerPrefix + "v3-" + format }
+// versionEntry matches a version folder name and captures its number.
+var versionEntry = regexp.MustCompile(`^v([0-9]+)-`)
 
-// Format returns the object format named by the folder's
-// git-remote-syncfolder-marker-v3-<format> marker, or "" for a missing marker.
-func (f Folder) Format() (string, error) {
-	var markers, unknown []string
-	entries, err := f.entries(func(de fs.DirEntry) bool { return strings.HasPrefix(de.Name(), MarkerPrefix) })
+// versionName returns this version's folder name for format.
+func versionName(format string) string { return "v1-" + format }
+
+// Resolve returns this version's folder under root. A missing root returns the
+// zero Folder.
+func Resolve(root string) (Folder, error) {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
+			return "", fmt.Errorf("%s exists but is not a git-remote-syncfolder folder; choose a new path", root)
+		}
+		return "", err
+	}
+	var own, other, legacy []string
+	readme := false
+	for _, e := range entries {
+		name := e.Name()
+		if m := versionEntry.FindStringSubmatch(name); m != nil {
+			n := m[1]
+			if n[0] != '0' && n != "1" {
+				return "", fmt.Errorf("%s has version folder %q, created by a newer version of git-remote-syncfolder; upgrade git-remote-syncfolder", root, name)
+			}
+			if name == versionName("sha1") || name == versionName("sha256") {
+				own = append(own, name)
+			} else {
+				other = append(other, name)
+			}
+		} else if strings.HasPrefix(name, legacyMarkerPrefix) {
+			legacy = append(legacy, name)
+		} else if name == "README.txt" {
+			readme = true
+		}
+	}
+	if len(legacy) > 0 {
+		return "", fmt.Errorf("%s has marker %q, created by a release before version folders; push to a new folder to migrate", root, legacy[0])
+	}
+	if len(own) == 2 {
+		return "", fmt.Errorf("%s has several version folders (%s): two machines initialized it with different object formats", root, strings.Join(own, ", "))
+	}
+	if len(other) > 0 {
+		return "", fmt.Errorf("%s has unsupported version folder(s) %s; this version of git-remote-syncfolder only reads %q or %q", root, strings.Join(other, ", "), versionName("sha1"), versionName("sha256"))
+	}
+	if len(own) == 1 {
+		return Folder(filepath.Join(root, own[0])), nil
+	}
+	if readme {
+		return "", fmt.Errorf("%s has git-remote-syncfolder files but no version folder; the sync may be incomplete; wait, or choose another path if this is not yours", root)
+	}
+	return "", fmt.Errorf("%s exists but is not a git-remote-syncfolder folder; choose a new path", root)
+}
+
+// Format returns the object format from this version folder's name, or "".
+func (f Folder) Format() string {
+	switch filepath.Base(string(f)) {
+	case versionName("sha1"):
+		return "sha1"
+	case versionName("sha256"):
+		return "sha256"
+	}
+	return ""
+}
+
+// Create sets up root for format if needed, then returns its version folder. The
+// version folder comes before README.txt, so an interrupted create still works.
+func Create(root, format string) (Folder, error) {
+	f, err := Resolve(root)
 	if err != nil {
 		return "", err
 	}
-	for _, name := range entries {
-		switch name {
-		case markerName("sha1"), markerName("sha256"):
-			markers = append(markers, name)
-		default:
-			unknown = append(unknown, name)
-		}
+	if f != "" && f.Format() != format {
+		return "", fmt.Errorf("the folder holds %s objects, this repository %s", f.Format(), format)
 	}
-	if len(markers) == 0 {
-		if len(unknown) == 0 {
-			return "", nil
-		}
-		return "", fmt.Errorf("%s has marker %q; this version of git-remote-syncfolder only reads %q or %q; it was created by another version: push to a new folder to migrate", f, unknown[0], markerName("sha1"), markerName("sha256"))
-	}
-	if len(markers) > 1 {
-		return "", fmt.Errorf("%s has several markers (%s): two machines initialized it with different object formats; delete the folder and push again", f, strings.Join(markers, ", "))
-	}
-	return strings.TrimPrefix(markers[0], MarkerPrefix+"v3-"), nil
-}
-
-// Usable returns an error unless f is a syncfolder folder or does not exist yet.
-func (f Folder) Usable() error {
-	switch _, err := os.Stat(string(f)); {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return err
-	}
-	format, err := f.Format()
-	if err != nil {
-		return err
-	}
-	if format != "" {
-		return nil
-	}
-	// Its README.txt or checkout repos make it a folder whose marker has not synced yet.
-	ids, err := f.IDs()
-	if err != nil {
-		return err
-	}
-	if b, _ := os.ReadFile(f.Path("README.txt")); string(b) == readme || len(ids) > 0 {
-		return fmt.Errorf("%s has git-remote-syncfolder files but no marker; the sync may be incomplete", f)
-	}
-	return fmt.Errorf("%s exists but is not a git-remote-syncfolder folder; choose a new path", f)
-}
-
-// Create sets up a new folder for the object format; it never rewrites existing
-// files. The marker comes first, so a create that is interrupted later leaves a
-// folder Usable accepts, and the next push finishes it.
-func (f Folder) Create(format string) error {
-	if err := f.Usable(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(string(f), 0o777); err != nil {
-		return err
-	}
-	if err := createFile(f.Path(markerName(format)), ""); err != nil {
-		return err
+	if f == "" {
+		f = Folder(filepath.Join(root, versionName(format)))
 	}
 	if err := mkdirAll(f.Path("objects", "pack"), 0o777); err != nil {
-		return err
+		return "", err
 	}
-	return createFile(f.Path("README.txt"), readme)
+	if err := createFile(filepath.Join(root, "README.txt"), readme); err != nil {
+		return "", err
+	}
+	return f, nil
 }
 
 // mkdirAll is os.MkdirAll; a test replaces it to fail a step of Create.

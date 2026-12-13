@@ -34,8 +34,8 @@ func newPackFixture(t *testing.T, format string) *packFixture {
 	if _, err := tmp.Run("init", "-q", "--bare", "--object-format="+format, filepath.Join(root, "repo")); err != nil {
 		t.Fatal(err)
 	}
-	f := Folder(filepath.Join(root, "folder"))
-	if err := f.Create(format); err != nil {
+	f, err := Create(filepath.Join(root, "folder"), format)
+	if err != nil {
 		t.Fatal(err)
 	}
 	id := "0123456789abcdef0123456789abcdef"

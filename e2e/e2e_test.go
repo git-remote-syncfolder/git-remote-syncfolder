@@ -26,7 +26,7 @@ var (
 	objectID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
-// objFormat is a git object format; the folder marker encodes it.
+// objFormat is a git object format; the version folder name encodes it.
 type objFormat string
 
 const (
@@ -34,8 +34,38 @@ const (
 	sha256 objFormat = "sha256"
 )
 
-// markerName is the empty marker file that records the folder's format.
-func markerName(f objFormat) string { return "git-remote-syncfolder-marker-v3-" + string(f) }
+// versionDir is this version's folder name for format.
+func versionDir(f objFormat) string { return "v1-" + string(f) }
+
+// dataDirMaybe returns root's version folder, or "" if root has none.
+func dataDirMaybe(root string) string {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if e.IsDir() && (e.Name() == versionDir(sha1) || e.Name() == versionDir(sha256)) {
+			return filepath.Join(root, e.Name())
+		}
+	}
+	return ""
+}
+
+// dataDir returns root's version folder.
+func dataDir(t *testing.T, root string) string {
+	t.Helper()
+	if dir := dataDirMaybe(root); dir != "" {
+		return dir
+	}
+	t.Fatalf("no version folder in %s", root)
+	return ""
+}
+
+// dataPath joins elem to root's version folder.
+func dataPath(t *testing.T, root string, elem ...string) string {
+	t.Helper()
+	return filepath.Join(append([]string{dataDir(t, root)}, elem...)...)
+}
 
 // readmeText is the exact README.txt content the helper writes once.
 const readmeText = "This folder is a Git remote managed by git-remote-syncfolder.\n" +
@@ -413,20 +443,19 @@ func mustExist(t *testing.T, path string) {
 
 func assertLayout(t *testing.T, folder, id string, format objFormat) {
 	t.Helper()
-	marker := filepath.Join(folder, markerName(format))
-	mustExist(t, marker)
-	if b, err := os.ReadFile(marker); err != nil || len(b) != 0 {
-		t.Fatalf("marker %s should be empty: %v %q", marker, err, b)
+	version := filepath.Join(folder, versionDir(format))
+	if fi, err := os.Stat(version); err != nil || !fi.IsDir() {
+		t.Fatalf("version folder %s: %v", version, err)
 	}
 	mustExist(t, filepath.Join(folder, "README.txt"))
 	if b, err := os.ReadFile(filepath.Join(folder, "README.txt")); err != nil || string(b) != readmeText {
 		t.Fatalf("README.txt content mismatch: %v %q", err, b)
 	}
-	repo := filepath.Join(folder, id+".git")
+	repo := dataPath(t, folder, id+".git")
 	mustExist(t, filepath.Join(repo, "HEAD"))
 	mustExist(t, filepath.Join(repo, "refs", "heads", "main"))
 	mustExist(t, filepath.Join(repo, "refs", "syncfolder", "log"))
-	packs, err := filepath.Glob(filepath.Join(folder, "objects", "pack", "*.pack"))
+	packs, err := filepath.Glob(filepath.Join(dataDir(t, folder), "objects", "pack", "*.pack"))
 	if err != nil || len(packs) == 0 {
 		t.Fatalf("no packs in store: %v", err)
 	}
@@ -557,7 +586,7 @@ func TestPushFromSubdirectoryNamesCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := w.id(a)
-	repo := filepath.Join(a.folder, id+".git")
+	repo := dataPath(t, a.folder, id+".git")
 	got := strings.TrimSpace(w.git("", "--git-dir="+repo, "log", "-1", "--format=%an", "refs/syncfolder/log"))
 	if want := host + ":" + top; got != want {
 		t.Fatalf("event author name = %q, want %q", got, want)
@@ -1221,7 +1250,7 @@ var partialSyncCases = []partialSync{
 	{
 		name: "missing pack",
 		filter: func(rel string) bool {
-			return !strings.HasPrefix(rel, "objects/pack/")
+			return !strings.Contains(rel, "objects/pack/")
 		},
 	},
 	{
@@ -1363,11 +1392,11 @@ func TestCopiedCheckoutTakesNewIDBeforeWriting(t *testing.T) {
 	if !hex32.MatchString(id2) || id2 == id {
 		t.Fatalf("copied checkout ID = %q, original %q", id2, id)
 	}
-	original := filepath.Join(a.folder, id+".git")
+	original := dataPath(t, a.folder, id+".git")
 	if got := strings.TrimSpace(w.git("", "--git-dir="+original, "rev-parse", "refs/syncfolder/log")); got != tip {
 		t.Fatalf("the copy wrote the original's log: %s -> %s", tip, got)
 	}
-	mustExist(t, filepath.Join(a.folder, id2+".git"))
+	mustExist(t, dataPath(t, a.folder, id2+".git"))
 	mustExist(t, filepath.Join(a2.work, ".git", "syncfolder", id)) // the old cache stays
 
 	// The original catches up; both checkouts' pushes combine normally.
@@ -1429,11 +1458,11 @@ func TestMovedCheckoutTakesNewID(t *testing.T) {
 			t.Fatalf("unexpected conflict name %s: %v", r, refs)
 		}
 	}
-	original := filepath.Join(a.folder, id+".git")
+	original := dataPath(t, a.folder, id+".git")
 	if got := strings.TrimSpace(w.git("", "--git-dir="+original, "rev-parse", "refs/syncfolder/log")); got != tip {
 		t.Fatalf("the move wrote the original's log: %s -> %s", tip, got)
 	}
-	mustExist(t, filepath.Join(a.folder, id2+".git"))
+	mustExist(t, dataPath(t, a.folder, id2+".git"))
 }
 
 // TestOldCheckoutIDKeepsWorking: a checkout whose stored value is an ID from
@@ -1470,8 +1499,8 @@ func TestOldCheckoutIDKeepsWorking(t *testing.T) {
 			t.Fatalf("unexpected conflict name %s: %v", r, refs)
 		}
 	}
-	mustExist(t, filepath.Join(a.folder, old+".git"))
-	mustExist(t, filepath.Join(a.folder, id+".git"))
+	mustExist(t, dataPath(t, a.folder, old+".git"))
+	mustExist(t, dataPath(t, a.folder, id+".git"))
 }
 
 func TestRecoveryNoLocal(t *testing.T) {
@@ -1485,7 +1514,7 @@ func TestRecoveryNoLocal(t *testing.T) {
 
 	id := w.id(a)
 	recovered := filepath.Join(w.root, "recovered")
-	w.git(w.root, "clone", "--no-local", filepath.Join(a.folder, id+".git"), recovered)
+	w.git(w.root, "clone", "--no-local", dataPath(t, a.folder, id+".git"), recovered)
 
 	if got := w.revParse(recovered, "HEAD"); got != x {
 		t.Fatalf("recovered HEAD = %s, want %s", got, x)
@@ -1514,7 +1543,7 @@ func TestPushDryRun(t *testing.T) {
 }
 
 // TestOnlyPushCreatesFolder: fetch never writes to the folder, an existing
-// folder must carry the marker, and only a push creates a missing folder.
+// folder must carry a version folder, and only a push creates a missing folder.
 func TestOnlyPushCreatesFolder(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -1531,7 +1560,7 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 		t.Fatalf("ls-remote of a just-added remote: stdout %q, stderr %q", stdout, stderr)
 	}
 
-	// An existing folder without a marker is refused and left untouched.
+	// An existing folder without a version folder is refused and left untouched.
 	if err := os.MkdirAll(b.folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1543,12 +1572,12 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 		t.Fatalf("fetch wrote to the folder: %v", entries)
 	}
 
-	// A folder whose marker synced before its objects reads as empty, silently.
+	// A folder whose version folder synced before its objects reads as empty, silently.
 	partial := filepath.Join(w.root, "b", "partial")
 	if err := os.MkdirAll(partial, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(partial, markerName(sha1)), nil, 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(partial, versionDir(sha1)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if stdout, stderr, err := w.gitSplit(b.work, "ls-remote", "syncfolder::"+partial); err != nil || stdout != "" || stderr != "" {
@@ -1598,11 +1627,11 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 	dir := filepath.Join(w.root, "a", "missing", "parents")
 	w.git(a.work, "remote", "set-url", "origin", "syncfolder::"+dir)
 	x := w.pushCommit(a, "y")
-	if _, err := os.Stat(filepath.Join(dir, markerName(sha1))); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, versionDir(sha1))); err != nil {
 		t.Fatalf("push did not create the folder: %v", err)
 	}
 	id := w.id(a)
-	head, err := os.ReadFile(filepath.Join(dir, id+".git", "HEAD"))
+	head, err := os.ReadFile(dataPath(t, dir, id+".git", "HEAD"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1641,7 +1670,7 @@ func TestOnlyPushCreatesFolder(t *testing.T) {
 		t.Fatalf("reading recreated %s", dir)
 	}
 	z := w.pushCommit(a, "z")
-	if _, err := os.Stat(filepath.Join(dir, markerName(sha1))); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, versionDir(sha1))); err != nil {
 		t.Fatalf("push did not recreate the folder: %v", err)
 	}
 	d := w.machine("d")
@@ -1727,9 +1756,8 @@ func TestRecreatedFolderWithStalePeer(t *testing.T) {
 
 	// A's new log arrives at B, but its pack does not.
 	syncTree(t, a.folder, b.folder, func(rel string) bool {
-		return !strings.HasPrefix(rel, "objects/pack/")
+		return !strings.Contains(rel, "objects/pack/")
 	}, nil)
-
 	w.commit(b, "feat2")
 	w.git(b.work, "push", "origin", "feat")
 
@@ -1841,7 +1869,7 @@ func TestCacheFormatFollowsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	y := w.pushCommit(a, "y")
-	if _, err := os.Stat(filepath.Join(dir, markerName(sha1))); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, versionDir(sha1))); err != nil {
 		t.Fatalf("push did not create a sha1 folder: %v", err)
 	}
 	c := w.machine("c")
@@ -1862,27 +1890,32 @@ func TestConflictingMarkers(t *testing.T) {
 	w.pushCommit(b, "y")
 	w.syncBoth(a.folder, b.folder)
 
-	// Both markers now present: ambiguous, with advice in the error.
+	// Both formats' folders present: ambiguous.
 	w.commit(a, "z")
 	if out, err := w.run(a.work, "git", "fetch", "origin"); err == nil ||
-		!strings.Contains(out, "several markers") || !strings.Contains(out, "delete the folder and push again") {
-		t.Fatalf("fetch with two markers: %v, %s", err, out)
+		!strings.Contains(out, "several version folders") || !strings.Contains(out, "different object formats") {
+		t.Fatalf("fetch with two version folders: %v, %s", err, out)
 	}
 	if out, err := w.run(a.work, "git", "push", "origin", "main"); err == nil {
-		t.Fatalf("push with two markers succeeded: %s", out)
+		t.Fatalf("push with two version folders succeeded: %s", out)
 	}
 
-	// A v2 folder is another version's and is refused.
+	// A v2 folder is a newer version's: fetch, push and status refuse it.
 	c := w.machine("c")
 	c.init(w, sha1)
-	if err := os.MkdirAll(c.folder, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(c.folder, "v2-sha1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(c.folder, "git-remote-syncfolder-marker-v2-sha1"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := w.run(c.work, "git", "fetch", "origin"); err == nil || !strings.Contains(out, "only reads") {
-		t.Fatalf("fetch with a v2 marker: %v, %s", err, out)
+	w.git(c.work, "config", "remote.origin.syncfolderid", strings.Repeat("a", 32))
+	for _, args := range [][]string{{"fetch", "origin"}, {"push", "origin", "main"}, {"--status"}} {
+		name, rest := "git", args
+		if args[0] == "--status" {
+			name, rest = "git-remote-syncfolder", args
+		}
+		out, err := w.run(c.work, name, rest...)
+		if err == nil || !strings.Contains(out, "created by a newer version") {
+			t.Fatalf("%v of a v2 folder: %v, %s", args, err, out)
+		}
 	}
 }
 
@@ -1897,12 +1930,11 @@ func TestConcurrentInitSameFormat(t *testing.T) {
 
 	w.syncBoth(a.folder, b.folder)
 
-	for _, f := range []string{"README.txt", markerName(sha1)} {
-		ad, _ := os.ReadFile(filepath.Join(a.folder, f))
-		bd, _ := os.ReadFile(filepath.Join(b.folder, f))
-		if !bytes.Equal(ad, bd) {
-			t.Fatalf("%s differs between replicas: %q vs %q", f, ad, bd)
-		}
+	if ad, _ := os.ReadFile(filepath.Join(a.folder, "README.txt")); !bytes.Equal(ad, []byte(readmeText)) {
+		t.Fatalf("README.txt changed: %q", ad)
+	}
+	if _, err := os.Stat(filepath.Join(a.folder, versionDir(sha1))); err != nil {
+		t.Fatal(err)
 	}
 	assertNoConflictFiles(t, a.folder)
 	assertNoConflictFiles(t, b.folder)
@@ -1941,7 +1973,7 @@ func TestPeerHooksDoNotRun(t *testing.T) {
 
 	marker := filepath.Join(w.root, "peer-hook-ran")
 	id := w.id(a)
-	hook := filepath.Join(a.folder, id+".git", "hooks", "reference-transaction")
+	hook := dataPath(t, a.folder, id+".git", "hooks", "reference-transaction")
 	w.write(hook, "#!/bin/sh\ntouch "+marker+"\nexit 1\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
@@ -1969,7 +2001,7 @@ func TestInvalidEventKeepsEarlierState(t *testing.T) {
 
 	y := w.pushCommit(a, "y")
 	id := w.id(a)
-	repo := filepath.Join(a.folder, id+".git")
+	repo := dataPath(t, a.folder, id+".git")
 	head := strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", "refs/syncfolder/log"))
 	tree := strings.TrimSpace(w.git("", "--git-dir="+repo, "rev-parse", head+"^{tree}"))
 	bad := strings.TrimSpace(w.git("", "--git-dir="+repo, "commit-tree", tree, "-p", head, "-m", "packed-refs updated to "+y))
@@ -2397,7 +2429,7 @@ func TestStatusMissingFolder(t *testing.T) {
 		t.Fatalf("missing warning: %q", stderr)
 	}
 
-	// A folder that exists without a marker is refused, as by a fetch, with no partial output.
+	// A folder that exists without a version folder is refused, as by a fetch, with no partial output.
 	if err := os.MkdirAll(a.folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2407,9 +2439,9 @@ func TestStatusMissingFolder(t *testing.T) {
 	}
 }
 
-// TestV1FolderMigrationHint: a v1 folder explains that it is outdated and how
-// to migrate.
-func TestV1FolderMigrationHint(t *testing.T) {
+// TestLegacyMarkerMigrationHint: a pre-version-folder marker explains how to
+// migrate.
+func TestLegacyMarkerMigrationHint(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a := w.machine("a")
@@ -2425,8 +2457,7 @@ func TestV1FolderMigrationHint(t *testing.T) {
 	}
 	for _, want := range []string{
 		`"git-remote-syncfolder-marker-v1-sha1"`,
-		"only reads",
-		"it was created by another version",
+		"before version folders",
 		"push to a new folder to migrate",
 	} {
 		if !strings.Contains(stderr, want) {

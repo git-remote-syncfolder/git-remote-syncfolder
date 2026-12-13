@@ -94,9 +94,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	if err != nil {
 		return err
 	}
-	if f, err := h.f.Format(); err != nil {
-		return err
-	} else if f != "" && f != format {
+	if f := h.f.Format(); f != "" && f != format {
 		return fmt.Errorf("the folder holds %s objects, this repository %s", f, format)
 	}
 	objects, err := h.work.Run("rev-parse", "--path-format=absolute", "--git-path", "objects")
@@ -362,8 +360,13 @@ func firstPushHead(head string, v eventlog.View, changes map[eventlog.RefName]*e
 // checkout repo's log and plain refs to post in one transaction; if that
 // fails, the log alone, then each plain ref that can be stored.
 func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, post eventlog.View) error {
-	if err := h.f.Create(format); err != nil {
+	f, err := folder.Create(h.root, format)
+	if err != nil {
 		return err
+	}
+	h.f = f
+	if h.c != nil {
+		h.c.f = f
 	}
 	if err := h.f.InitCheckout(h.self, format); err != nil {
 		return err

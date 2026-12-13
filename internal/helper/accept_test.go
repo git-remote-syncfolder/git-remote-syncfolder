@@ -17,8 +17,8 @@ import (
 func TestAcceptReplacedLogsTogether(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)
-	f := folder.Folder(filepath.Join(root, "folder"))
-	if err := f.Create("sha1"); err != nil {
+	f, err := folder.Create(filepath.Join(root, "folder"), "sha1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	src := filepath.Join(root, "src")
@@ -114,11 +114,11 @@ func TestAcceptReplacedLogsTogether(t *testing.T) {
 func TestRefreshFailureKeepsState(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)
-	f := folder.Folder(filepath.Join(root, "folder"))
-	a := newCheckout(t, filepath.Join(root, "a"), string(f))
-	if err := f.Create("sha1"); err != nil {
+	rootFolder := filepath.Join(root, "folder")
+	if _, err := folder.Create(rootFolder, "sha1"); err != nil {
 		t.Fatal(err)
 	}
+	a := newCheckout(t, filepath.Join(root, "a"), rootFolder)
 	a.commit("x")
 	h := a.session()
 	defer h.close()
@@ -129,11 +129,13 @@ func TestRefreshFailureKeepsState(t *testing.T) {
 	if before == nil {
 		t.Fatal("first refresh left no state")
 	}
-	if err := os.WriteFile(f.Path(folder.MarkerPrefix+"v3-sha256"), nil, 0o666); err != nil {
+	notDir := filepath.Join(rootFolder, "notdir")
+	if err := os.WriteFile(notDir, nil, 0o666); err != nil {
 		t.Fatal(err)
 	}
+	h.c.f = folder.Folder(notDir)
 	if err := h.refresh(); err == nil {
-		t.Fatal("refresh with conflicting markers succeeded")
+		t.Fatal("refresh with an unreadable folder succeeded")
 	}
 	if h.st != before {
 		t.Fatal("failed refresh replaced the state")

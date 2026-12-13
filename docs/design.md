@@ -9,17 +9,39 @@ The helper reads all checkouts' files and combines them into one remote.
 ## Folder layout
 
 ```
-README.txt
-git-remote-syncfolder-marker-v3-{format}   object format: sha1 or sha256
-objects/pack/                              the store: shared objects
-{checkout ID}.git/                         checkout repo: one bare repo per checkout
+README.txt                what the folder is, the same text in every version
+v1-{format}/              this version's data; object format: sha1 or sha256
+  objects/pack/           the store: shared objects
+  {checkout ID}.git/      checkout repo: one bare repo per checkout
 ```
 
-- The first push creates the folder.
-  An existing folder without a marker is rejected, even an empty one.
-- The marker names the folder's version and object format.
-  A folder with only another version's marker is refused.
-  v3 added GC, so older helpers cannot use a v3 folder.
+The remote URL names the folder, never a version folder in it.
+
+### Versions
+
+Each layout version keeps its data in its own folder `v{n}-{suffix}`:
+`v`, the version number (from 1, without leading zeros), a dash, and a suffix the version defines.
+This naming and `README.txt` never change; everything inside a version folder may change with the next version.
+
+- A version writes only in its own folder, and `README.txt` if missing.
+- A missing folder reads as an empty remote, with a warning.
+  The first push creates it: the version folder first, then `README.txt`.
+- A helper checks the folder's top level in this order.
+  Only version entries (names starting with `v`, digits and a dash), old markers and `README.txt` count;
+  everything else is ignored.
+  1. A newer version's entry: refused; upgrade git-remote-syncfolder.
+  2. A marker file `git-remote-syncfolder-marker-*` from a release before version folders:
+     refused; push to a new folder to migrate. Its number is unrelated to version numbers.
+  3. A version entry that is not this version's, such as `v0-…`, `v01-…` or a sync tool's conflicted copy,
+     or folders for both object formats: refused, naming them.
+  4. This version's folder: used.
+  5. Only `README.txt`: refused, as the folder may not have synced completely.
+  6. Anything else, even an empty folder: refused.
+
+### Contents
+
+Paths in this document are inside `v1-{format}/`.
+
 - A checkout ID is 32 hex characters: a hash of a random seed, the machine and the checkout's Git directory.
   The seed is stored in the local `remote.{name}.syncfolderid` config.
   The machine is its machine ID, or else its hostname; the machine ID is never stored or shown.

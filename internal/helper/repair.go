@@ -20,10 +20,7 @@ func (h *helper) repair() error {
 	if _, err := os.Stat(h.f.Path("objects", "pack")); err != nil {
 		return nil
 	}
-	format, err := h.f.Format()
-	if err != nil || format == "" {
-		return err
-	}
+	format := h.f.Format()
 	if working, err := h.work.Run("rev-parse", "--show-object-format"); err != nil || working != format {
 		return err
 	}

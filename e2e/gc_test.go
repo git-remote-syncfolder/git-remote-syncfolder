@@ -132,7 +132,7 @@ func TestGCTwoRuns(t *testing.T) {
 			if !w.storeHas(b, b.folder, marker) {
 				t.Fatal("the new pack has no generation marker")
 			}
-			if w.checkoutHasObject(filepath.Join(b.folder, w.id(b)+".git"), marker) {
+			if w.checkoutHasObject(dataPath(t, b.folder, w.id(b)+".git"), marker) {
 				t.Fatal("the marker reached the synced checkout repo's objects")
 			}
 			// A run before the new pack ages deletes nothing and writes no
@@ -333,7 +333,7 @@ func TestGCFetchOnlyCheckout(t *testing.T) {
 	ageStore(t, c.folder)                // the sync wrote the packs with fresh times
 	w.git(c.work, "ls-remote", "origin") // accepts logs without an own repo
 	id := w.id(c)
-	if _, err := os.Stat(filepath.Join(c.folder, id+".git")); !os.IsNotExist(err) {
+	if _, err := os.Stat(dataPath(t, c.folder, id+".git")); !os.IsNotExist(err) {
 		t.Fatalf("checkout repo exists before GC: %v", err)
 	}
 	time.Sleep(1100 * time.Millisecond)
@@ -341,7 +341,7 @@ func TestGCFetchOnlyCheckout(t *testing.T) {
 	if !strings.Contains(out, "wrote a new pack") {
 		t.Fatalf("gc from a fetch-only checkout:\n%s", out)
 	}
-	repo := filepath.Join(c.folder, id+".git")
+	repo := dataPath(t, c.folder, id+".git")
 	if out, err := w.run("", "git", "--git-dir="+repo, "rev-parse", "--is-bare-repository"); err != nil || strings.TrimSpace(out) != "true" {
 		t.Fatalf("checkout repo after GC: %q, %v", out, err)
 	}
@@ -397,7 +397,7 @@ func TestGCKeepsRecentSharedObjects(t *testing.T) {
 	w.git(b.work, "push", "-f", "origin", "b1:shared")
 	w.syncBoth(a.folder, b.folder)
 
-	repo := filepath.Join(b.folder, w.id(b)+".git")
+	repo := dataPath(t, b.folder, w.id(b)+".git")
 	dates := strings.Fields(w.git("", "--git-dir="+repo, "log", "--format=%ct", "refs/syncfolder/log"))
 	if len(dates) < 2 {
 		t.Fatalf("log dates = %v", dates)
@@ -420,8 +420,9 @@ func TestGCRepairFailureStops(t *testing.T) {
 	a := w.machine("a")
 	a.init(w, sha1)
 	w.pushCommit(a, "x")
+	w.git(a.work, "fetch", "origin")
 	removeStorePacks(t, a.folder, storePacks(t, a.folder))
-	stage := filepath.Join(a.folder, w.id(a)+".git", "syncfolder")
+	stage := dataPath(t, a.folder, w.id(a)+".git", "syncfolder")
 	if err := os.RemoveAll(stage); err != nil {
 		t.Fatal(err)
 	}

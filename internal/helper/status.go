@@ -32,14 +32,11 @@ func Status(args []string) error {
 	if err != nil {
 		return err
 	}
-	f := folder.Folder(path)
-	if err := f.Usable(); err != nil {
-		return err
-	}
-	format, err := f.Format()
+	f, err := folder.Resolve(path)
 	if err != nil {
 		return err
 	}
+	format := f.Format()
 	// Without the folder, the cached values may be gone too; a fetch shows it empty.
 	var v eventlog.View
 	if format != "" {

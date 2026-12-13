@@ -22,7 +22,7 @@ func (w *world) logTip(m *machine) string {
 	if id == "" {
 		return ""
 	}
-	repo := filepath.Join(m.folder, id+".git")
+	repo := dataPath(w.t, m.folder, id+".git")
 	if _, err := os.Stat(repo); err != nil {
 		return ""
 	}
@@ -31,14 +31,14 @@ func (w *world) logTip(m *machine) string {
 
 // logMessage returns a checkout's newest push record.
 func (w *world) logMessage(m *machine) string {
-	repo := filepath.Join(m.folder, w.id(m)+".git")
+	repo := dataPath(w.t, m.folder, w.id(m)+".git")
 	return w.git("", "--git-dir="+repo, "log", "-1", "--format=%B", "refs/syncfolder/log")
 }
 
 // replaceLog replaces a checkout's push log with one event, for seeding old
 // states.
 func (w *world) replaceLog(m *machine, msg string) {
-	repo := filepath.Join(m.folder, w.id(m)+".git")
+	repo := dataPath(w.t, m.folder, w.id(m)+".git")
 	tree := strings.TrimSpace(w.git("", "--git-dir="+repo, "mktree"))
 	commit := strings.TrimSpace(w.git("", "--git-dir="+repo, "commit-tree", tree, "-m", msg))
 	w.git("", "--git-dir="+repo, "update-ref", "refs/syncfolder/log", commit)
@@ -46,7 +46,7 @@ func (w *world) replaceLog(m *machine, msg string) {
 
 // folderHEAD returns the HEAD of a checkout's repo in a folder replica.
 func (w *world) folderHEAD(m *machine) string {
-	repo := filepath.Join(m.folder, w.id(m)+".git")
+	repo := dataPath(w.t, m.folder, w.id(m)+".git")
 	b, err := os.ReadFile(filepath.Join(repo, "HEAD"))
 	if err != nil {
 		w.t.Fatal(err)
@@ -653,7 +653,7 @@ func TestMissingObjectAbortsPush(t *testing.T) {
 
 	// Let b's cache accept the tag without downloading it into b.
 	w.git(b.work, "ls-remote", "origin")
-	packs, err := filepath.Glob(filepath.Join(b.folder, "objects", "pack", "*"))
+	packs, err := filepath.Glob(filepath.Join(dataDir(t, b.folder), "objects", "pack", "*"))
 	if err != nil || len(packs) == 0 {
 		t.Fatalf("no packs to remove: %v", err)
 	}
@@ -1001,7 +1001,11 @@ const lostHint = "if this persists once the sync tool is up to date, the objects
 // storePacks lists the pack file names in a folder replica's store.
 func storePacks(t *testing.T, folder string) []string {
 	t.Helper()
-	names, err := filepath.Glob(filepath.Join(folder, "objects", "pack", "*.pack"))
+	dir := dataDirMaybe(folder)
+	if dir == "" {
+		return nil
+	}
+	names, err := filepath.Glob(filepath.Join(dir, "objects", "pack", "*.pack"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1016,8 +1020,12 @@ func storePacks(t *testing.T, folder string) []string {
 func storePackTiers(t *testing.T, folder string) map[int]int {
 	t.Helper()
 	tiers := map[int]int{}
+	dir := dataDirMaybe(folder)
+	if dir == "" {
+		return tiers
+	}
 	for _, name := range storePacks(t, folder) {
-		info, err := os.Stat(filepath.Join(folder, "objects", "pack", name))
+		info, err := os.Stat(filepath.Join(dir, "objects", "pack", name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1032,9 +1040,13 @@ func storePackCount(t *testing.T, folder string) int { return len(storePacks(t, 
 // after which a pack may cover a deletion.
 func ageStore(t *testing.T, folder string) {
 	t.Helper()
+	dir := dataDirMaybe(folder)
+	if dir == "" {
+		return
+	}
 	old := time.Now().AddDate(-1, 0, 0)
 	for _, name := range storePacks(t, folder) {
-		if err := os.Chtimes(filepath.Join(folder, "objects", "pack", name), old, old); err != nil {
+		if err := os.Chtimes(filepath.Join(dir, "objects", "pack", name), old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1180,7 +1192,7 @@ func TestCheckoutPackDeletionBeforeMergedPack(t *testing.T) {
 	beforeMain := w.revParse(b.work, "origin/main")
 
 	packs := func(folder string) []string {
-		names, err := filepath.Glob(filepath.Join(folder, id+".git", "objects", "pack", "*.pack"))
+		names, err := filepath.Glob(filepath.Join(dataPath(t, folder, id+".git"), "objects", "pack", "*.pack"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1203,7 +1215,7 @@ func TestCheckoutPackDeletionBeforeMergedPack(t *testing.T) {
 	// Deliver the deletions and A's logs, but no objects at all.
 	syncDeletions(t, a.folder, b.folder)
 	syncTree(t, a.folder, b.folder, func(rel string) bool {
-		return !strings.HasPrefix(rel, "objects/") && !strings.Contains(rel, "/objects/")
+		return !strings.Contains(rel, "/objects/")
 	}, nil)
 	_, stderr, err := w.gitSplit(b.work, "fetch", "origin")
 	if err != nil {
@@ -1272,7 +1284,7 @@ func TestPushRestoresLostPacks(t *testing.T) {
 		t.Fatalf("push did not report the repair:\n%s", stderr)
 	}
 	w.sync(b.folder, a.folder)
-	repo := filepath.Join(a.folder, w.id(a)+".git")
+	repo := dataPath(w.t, a.folder, w.id(a)+".git")
 	if out := w.git("", "--git-dir="+repo, "rev-list", "--objects", "--missing=print", tip); strings.Contains(out, "?") {
 		t.Fatalf("store still lacks objects:\n%s", out)
 	}
@@ -1287,8 +1299,12 @@ func TestPushRestoresLostPacks(t *testing.T) {
 // removeStorePacks deletes the named packs from a folder replica's store.
 func removeStorePacks(t *testing.T, folder string, names []string) {
 	t.Helper()
+	dir := dataDirMaybe(folder)
+	if dir == "" {
+		return
+	}
 	for _, name := range names {
-		base := filepath.Join(folder, "objects", "pack", strings.TrimSuffix(name, ".pack"))
+		base := filepath.Join(dir, "objects", "pack", strings.TrimSuffix(name, ".pack"))
 		for _, ext := range []string{".idx", ".rev", ".pack"} {
 			if err := os.Remove(base + ext); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				t.Fatal(err)
@@ -1299,7 +1315,11 @@ func removeStorePacks(t *testing.T, folder string, names []string) {
 
 // storeHas reports whether a folder replica's store holds the object.
 func (w *world) storeHas(m *machine, folder, oid string) bool {
-	_, err := w.run("", "git", "--git-dir="+filepath.Join(folder, w.id(m)+".git"), "cat-file", "-e", oid)
+	dir := dataDirMaybe(folder)
+	if dir == "" {
+		return false
+	}
+	_, err := w.run("", "git", "--git-dir="+filepath.Join(dir, w.id(m)+".git"), "cat-file", "-e", oid)
 	return err == nil
 }
 
@@ -1317,7 +1337,7 @@ func TestPushDoesNotUploadUnsyncedObjects(t *testing.T) {
 	accepted := storePacks(t, b.folder)
 	y := w.pushCommit(a, "y")
 	// B gets A's record but not its pack, and y from A directly.
-	syncTree(t, a.folder, b.folder, func(rel string) bool { return !strings.HasPrefix(rel, "objects/") }, nil)
+	syncTree(t, a.folder, b.folder, func(rel string) bool { return !strings.Contains(rel, "/objects/") }, nil)
 	w.git(b.work, "fetch", "-q", a.work, "main")
 
 	w.git(b.work, "checkout", "-q", "-b", "other")
@@ -1397,7 +1417,7 @@ func TestPushRestoresCommitBelowValues(t *testing.T) {
 	old := storePacks(t, b.folder)
 	w.git(b.work, "rev-parse", "--verify", y1) // B has y1 to restore it.
 	script := fmt.Sprintf("git rev-list --objects --no-object-names %s | grep -v %s | git pack-objects -q %s",
-		y2, y1, filepath.Join(b.folder, "objects", "pack", "pack"))
+		y2, y1, filepath.Join(dataDir(w.t, b.folder), "objects", "pack", "pack"))
 	if out, err := w.run(b.work, "sh", "-c", script); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -1516,7 +1536,7 @@ func TestDeletionBeforeMergedPack(t *testing.T) {
 	beforeMain := w.revParse(b.work, "origin/main")
 	syncDeletions(t, a.folder, b.folder)
 	syncTree(t, a.folder, b.folder, func(rel string) bool {
-		return !strings.HasPrefix(rel, "objects/pack/")
+		return !strings.Contains(rel, "objects/pack/")
 	}, nil)
 	_, stderr, err := w.gitSplit(b.work, "fetch", "origin")
 	if err != nil {

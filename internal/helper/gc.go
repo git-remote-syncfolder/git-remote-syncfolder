@@ -65,12 +65,9 @@ func GC(args []string) error {
 	if h.self == "" {
 		return fmt.Errorf("remote %q has no checkout ID; fetch or push from this checkout first", r.name)
 	}
-	format, err := h.f.Format()
-	if err != nil {
-		return err
-	}
+	format := h.f.Format()
 	if format == "" {
-		return fmt.Errorf("%s does not exist yet; push first", h.f)
+		return fmt.Errorf("%s does not exist yet; push first", h.root)
 	}
 	if _, err := os.Stat(h.f.Path("objects")); err != nil {
 		return fmt.Errorf("%s has no objects yet; try again once the sync tool has delivered them", h.f)

@@ -25,6 +25,7 @@ import (
 type helper struct {
 	work   git.Repo  // the working repo, as Git set it up for the session
 	stderr io.Writer // where warnings and the conflict block go; nil is os.Stderr
+	root   string    // synced folder root, as named by the remote URL
 	f      folder.Folder
 	remote string
 	self   string // checkout ID; empty without a named remote
@@ -109,10 +110,11 @@ func newHelper(work git.Repo, stderr io.Writer, remote, url string) (*helper, er
 	if err != nil {
 		return nil, err
 	}
-	h := &helper{work: work, stderr: &onceWriter{w: orStderr(stderr)}, f: folder.Folder(path), remote: remote}
-	if err := h.f.Usable(); err != nil {
+	f, err := folder.Resolve(path)
+	if err != nil {
 		return nil, err
 	}
+	h := &helper{work: work, stderr: &onceWriter{w: orStderr(stderr)}, root: path, f: f, remote: remote}
 	if work.Getenv("GIT_DIR") == "" {
 		return h, nil
 	}
@@ -215,18 +217,6 @@ func (h *helper) refreshComplete(forPush bool) error {
 	return h.st.incomplete(forPush)
 }
 
-// warnMissingFolder reports a folder without a marker, which reads as empty.
-func (h *helper) warnMissingFolder() error {
-	format, err := h.f.Format()
-	if err != nil {
-		return err
-	}
-	if format == "" {
-		h.warn("%s does not exist yet; the first push creates it", string(h.f))
-	}
-	return nil
-}
-
 // name returns the readable checkout name: hostname and the working tree's
 // absolute path, or the git dir for a bare repository.
 func (h *helper) name() string {
@@ -248,7 +238,7 @@ func checkoutName(host, dir string) string {
 
 // format returns the folder's object format, else the working repo's.
 func (h *helper) format() string {
-	f, _ := h.f.Format()
+	f := h.f.Format()
 	if f == "" && h.gitDir != "" {
 		f, _ = h.work.Run("rev-parse", "--show-object-format")
 	}
@@ -321,9 +311,9 @@ func (h *helper) option(arg string) string {
 	return "unsupported"
 }
 
-// uploadPack refreshes the cache and serves it with git upload-pack. A folder
-// without a marker reads as an empty remote, with a warning, so a missing folder
-// can be cloned or added as a remote before its first push. The cache stays
+// uploadPack refreshes the cache and serves it with git upload-pack. A root
+// without a version folder reads as an empty remote, with a warning, so a missing
+// folder can be cloned or added as a remote before its first push. The cache stays
 // locked while upload-pack runs, so no refresh resets it under the transfer.
 // Missing values of accepted entries that no push replaced, which a transfer
 // may need, are warned with the hint first: Git ends the helper as soon as a
@@ -332,8 +322,8 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 	if err := h.refreshComplete(false); err != nil {
 		return err
 	}
-	if err := h.warnMissingFolder(); err != nil {
-		return err
+	if h.f == "" {
+		h.warn("%s does not exist yet; the first push creates it", h.root)
 	}
 	if gone, _ := absent(h.c.Repo, kept(h.st.events)); len(gone) > 0 {
 		h.warn("objects of earlier pushes have not synced yet")

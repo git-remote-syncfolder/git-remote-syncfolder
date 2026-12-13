@@ -34,7 +34,7 @@ func TestRobustMissingObjectsKeepRemoteBranches(t *testing.T) {
 	}
 
 	// The sync tool has not delivered the shared objects yet.
-	objects := filepath.Join(b.folder, "objects")
+	objects := dataPath(t, b.folder, "objects")
 	aside := filepath.Join(w.root, "objects-aside")
 	if err := os.Rename(objects, aside); err != nil {
 		t.Fatal(err)

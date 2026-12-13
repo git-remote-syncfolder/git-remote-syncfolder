@@ -199,14 +199,10 @@ func (c *cache) replaced(id, tip, folderTip string) bool {
 }
 
 // refresh takes each changed peer log whose unreplaced entries' objects are
-// present, then computes and writes the combined view. A folder without a
-// marker is new or was gone, so its cache is forgotten: the next push starts
-// from scratch.
+// present, then computes and writes the combined view. A root without a version
+// folder is new or gone, so its cache is forgotten: the next push starts fresh.
 func (c *cache) refresh() (*state, error) {
-	format, err := c.f.Format()
-	if err != nil {
-		return nil, err
-	}
+	format := c.f.Format()
 	if format != "" {
 		c.format = format
 	}

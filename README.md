@@ -149,16 +149,16 @@ Activate it with `home-manager switch --flake .`.
 Without the helper, you can still copy your data out of the folder. This is read-only: never push
 to these repositories directly.
 
-Each `{checkout ID}.git` holds the branches and tags of that checkout's last push. Show each last
-push, with its date and author `{hostname}:{path} {checkout ID}`:
+Each `v1-{format}/{checkout ID}.git` holds the branches and tags of that checkout's last push.
+Show each last push, with its date and author `{hostname}:{path} {checkout ID}`:
 
-    for r in ~/sync/project/*.git; do
+    for r in ~/sync/project/v1-*/*.git; do
       git -C "$r" log -1 refs/syncfolder/log
     done
 
 Clone the one you want (`--no-local` makes the clone independent of the folder):
 
-    git clone --no-local ~/sync/project/{checkout ID}.git ~/checkouts/restored
+    git clone --no-local ~/sync/project/v1-sha1/{checkout ID}.git ~/checkouts/restored
 
 After `--gc`, an older checkout repo may name objects that are gone, so clone the one with the newest push.
 

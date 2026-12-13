@@ -37,7 +37,7 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 	// The folder's objects are gone, as when the sync tool has not delivered
 	// them yet.
 	aside := filepath.Join(root, "objects-aside")
-	if err := os.Rename(f.Path("objects"), aside); err != nil {
+	if err := os.Rename(dataFolder(t, string(f)).Path("objects"), aside); err != nil {
 		t.Fatal(err)
 	}
 	var buf strings.Builder
@@ -95,7 +95,7 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 
 	// Once the objects arrive, listing works again.
 	h.close()
-	if err := os.Rename(aside, f.Path("objects")); err != nil {
+	if err := os.Rename(aside, dataFolder(t, string(f)).Path("objects")); err != nil {
 		t.Fatal(err)
 	}
 	expectRefs(t, b.list(), want)
@@ -203,15 +203,15 @@ func TestRobustFailedSplitPushKeepsID(t *testing.T) {
 
 	// The sync tool lets the original's copy of the shared checkout repo win:
 	// a2 lost its push and must re-push it under a new ID.
-	os.RemoveAll(f2.Path(id + ".git"))
-	copyTree(t, f1.Path(id+".git"), f2.Path(id+".git"))
-	copyTree(t, f1.Path("objects"), f2.Path("objects"))
+	os.RemoveAll(dataFolder(t, string(f2)).Path(id + ".git"))
+	copyTree(t, dataFolder(t, string(f1)).Path(id+".git"), dataFolder(t, string(f2)).Path(id+".git"))
+	copyTree(t, dataFolder(t, string(f1)).Path("objects"), dataFolder(t, string(f2)).Path("objects"))
 	expectRefs(t, a2.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y})
 
 	// The store cannot take the new pack, so the re-push fails before it is
 	// recorded.
 	a2.commit("w")
-	pack := f2.Path("objects", "pack")
+	pack := dataFolder(t, string(f2)).Path("objects", "pack")
 	if err := os.Chmod(pack, 0o555); err != nil {
 		t.Fatal(err)
 	}

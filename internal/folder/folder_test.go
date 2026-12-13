@@ -1,6 +1,8 @@
 package folder
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,121 +30,142 @@ func TestFolderIDsIgnoreUnknownEntries(t *testing.T) {
 	}
 }
 
-func TestFolderFormat(t *testing.T) {
+func TestResolve(t *testing.T) {
 	for _, tc := range []struct {
-		markers []string
-		want    string
-		fails   bool
+		name       string
+		missing    bool
+		entries    []string
+		wantFolder string
+		wantFormat string
+		wantErr    string
 	}{
-		{nil, "", false},
-		{[]string{MarkerPrefix + "v3-sha1"}, "sha1", false},
-		{[]string{MarkerPrefix + "v3-sha256"}, "sha256", false},
-		{[]string{MarkerPrefix + "v3-sha1", MarkerPrefix + "v3-sha256"}, "", true},
-		{[]string{MarkerPrefix + "v3"}, "", true},
-		{[]string{MarkerPrefix + "v1-sha1"}, "", true},
-		{[]string{MarkerPrefix + "v2-sha1"}, "", true},
-		{[]string{MarkerPrefix + "v1-sha1", MarkerPrefix + "v3-sha1"}, "sha1", false},
-		{[]string{MarkerPrefix + "v3-sha1", MarkerPrefix + "v3-sha1.sync-conflict-20261203-010101"}, "sha1", false},
-		{[]string{MarkerPrefix + "v3-md5"}, "", true},
+		{"missing root", true, nil, "", "", ""},
+		{"empty root", false, nil, "", "", "not a git-remote-syncfolder folder"},
+		{"only README", false, []string{"README.txt"}, "", "", "no version folder"},
+		{"v1-sha1", false, []string{"v1-sha1/"}, "v1-sha1", "sha1", ""},
+		{"v1-sha256", false, []string{"v1-sha256/"}, "v1-sha256", "sha256", ""},
+		{"both formats", false, []string{"v1-sha1/", "v1-sha256/"}, "", "", "different object formats"},
+		{"newer", false, []string{"v2-sha1/"}, "", "", "created by a newer version"},
+		{"newer beside own", false, []string{"v1-sha1/", "v2-sha1/"}, "", "", "created by a newer version"},
+		{"huge newer", false, []string{"v99999999999999999999-x/"}, "", "", "created by a newer version"},
+		{"v0", false, []string{"v0-sha1/"}, "", "", "unsupported version folder"},
+		{"leading zero", false, []string{"v01-sha1/"}, "", "", "unsupported version folder"},
+		{"other suffix", false, []string{"v1-blake3/"}, "", "", "unsupported version folder"},
+		{"conflicted copy", false, []string{"v1-sha1/", "v1-sha1 (conflicted copy)/"}, "", "", "conflicted copy"},
+		{"legacy marker", false, []string{legacyMarkerPrefix + "v3-sha1"}, "", "", "before version folders"},
+		{"legacy beside own", false, []string{"v1-sha1/", legacyMarkerPrefix + "v3-sha1"}, "", "", "before version folders"},
+		{"newer beside legacy", false, []string{"v2-sha1/", legacyMarkerPrefix + "v3-sha1"}, "", "", "created by a newer version"},
+		{"ignored beside own", false, []string{
+			"v1-sha1/", ".DS_Store", "video.mp4", "vacation/", "v1",
+		}, "v1-sha1", "sha1", ""},
+		// V1-sha1 cannot coexist with v1-sha1 on a case-insensitive filesystem.
+		{"ignored only", false, []string{".DS_Store", "video.mp4", "vacation/", "v1", "V1-sha1"}, "", "", "not a git-remote-syncfolder folder"},
 	} {
-		f := Folder(t.TempDir())
-		for _, m := range tc.markers {
-			os.WriteFile(f.Path(m), nil, 0o666)
-		}
-		got, err := f.Format()
-		if got != tc.want || (err != nil) != tc.fails {
-			t.Errorf("markers %v: format = %q, %v", tc.markers, got, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "folder")
+			if !tc.missing {
+				if err := os.MkdirAll(root, 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, name := range tc.entries {
+				path := filepath.Join(root, strings.TrimSuffix(name, "/"))
+				if strings.HasSuffix(name, "/") {
+					if err := os.MkdirAll(path, 0o777); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, nil, 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f, err := Resolve(root)
+			format := f.Format()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Resolve: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Resolve error = %v, want %q", err, tc.wantErr)
+			}
+			want := Folder("")
+			if tc.wantFolder != "" {
+				want = Folder(filepath.Join(root, tc.wantFolder))
+			}
+			if f != want || format != tc.wantFormat {
+				t.Fatalf("Resolve = %q, %q; want %q, %q", f, format, want, tc.wantFormat)
+			}
+		})
+	}
+}
+
+// TestZeroFolderHasNoPaths: a missing root's paths never reach the cwd.
+func TestZeroFolderHasNoPaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("objects", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var f Folder
+	if _, err := os.Stat(f.Path("objects")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Stat(zero Folder objects) = %v, want not exist", err)
+	}
+	if ids, err := f.IDs(); ids != nil || err != nil {
+		t.Fatalf("IDs = %v, %v", ids, err)
+	}
+}
+
+func TestReadmeText(t *testing.T) {
+	want := "This folder is a Git remote managed by git-remote-syncfolder.\n" +
+		"Do not edit, move or delete files in it; use Git with a syncfolder:: URL.\n" +
+		"https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder\n"
+	if readme != want {
+		t.Fatalf("README.txt text changed:\n%q", readme)
 	}
 }
 
 func TestFolderCreate(t *testing.T) {
-	f := Folder(filepath.Join(t.TempDir(), "new"))
-	for range 2 {
-		if err := f.Create("sha256"); err != nil {
-			t.Fatal(err)
-		}
+	root := filepath.Join(t.TempDir(), "new")
+	f, err := Create(root, "sha256")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(f.Path("README.txt")); string(b) != readme {
+	if want := Folder(filepath.Join(root, "v1-sha256")); f != want {
+		t.Fatalf("folder = %q, want %q", f, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "README.txt")); string(b) != readme {
 		t.Fatalf("README.txt = %q", b)
-	}
-	if b, err := os.ReadFile(f.Path(MarkerPrefix + "v3-sha256")); err != nil || len(b) != 0 {
-		t.Fatalf("marker = %q, %v", b, err)
 	}
 	if fi, err := os.Stat(f.Path("objects", "pack")); err != nil || !fi.IsDir() {
 		t.Fatalf("objects/pack: %v", err)
 	}
-	if got, err := f.Format(); got != "sha256" || err != nil {
-		t.Fatalf("format = %q, %v", got, err)
+	if got := f.Format(); got != "sha256" {
+		t.Fatalf("format = %q", got)
+	}
+	again, err := Create(root, "sha256")
+	if err != nil || again != f {
+		t.Fatalf("second Create = %q, %v", again, err)
 	}
 }
 
-func TestFolderUsable(t *testing.T) {
-	root := t.TempDir()
-	existing := Folder(filepath.Join(root, "existing"))
-	os.MkdirAll(existing.Path(), 0o777)
-	os.WriteFile(existing.Path("README.txt"), []byte("mine"), 0o666)
-	if err := existing.Usable(); err == nil {
-		t.Fatal("folder without a marker is usable")
-	}
-	if err := existing.Create("sha1"); err == nil {
-		t.Fatal("Create initialized a folder without a marker")
-	}
-	if b, _ := os.ReadFile(existing.Path("README.txt")); string(b) != "mine" {
-		t.Fatalf("README.txt rewritten: %q", b)
-	}
-
-	f := Folder(filepath.Join(root, "new"))
-	if err := f.Usable(); err != nil {
-		t.Fatalf("missing folder: %v", err)
-	}
-	if err := f.Create("sha1"); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(f.Path(MarkerPrefix + "v3-sha1")); len(b) != 0 {
-		t.Fatalf("marker = %q", b)
-	}
-	if err := f.Usable(); err != nil {
-		t.Fatalf("initialized folder: %v", err)
-	}
-
-	// The folder's own files without the marker mean an incomplete sync, not a
-	// foreign folder: its README.txt, or checkout repos. A bare repo's objects/
-	// does not count.
-	os.Remove(f.Path(MarkerPrefix + "v3-sha1"))
-	incomplete := "has git-remote-syncfolder files but no marker; the sync may be incomplete"
-	if err := f.Usable(); err == nil || !strings.Contains(err.Error(), incomplete) {
-		t.Fatalf("folder with README.txt but no marker: %v", err)
-	}
-	os.Remove(f.Path("README.txt"))
-	if err := f.Usable(); err == nil || strings.Contains(err.Error(), incomplete) {
-		t.Fatalf("folder with only objects/: %v", err)
-	}
-	os.MkdirAll(f.Path(strings.Repeat("a", 32)+".git"), 0o777)
-	if err := f.Usable(); err == nil || !strings.Contains(err.Error(), incomplete) {
-		t.Fatalf("folder with checkout repos but no marker: %v", err)
-	}
-}
-
-// TestRobustCreateFailsAfterMarker: the marker is the folder's identity, so a
-// Create that fails at a later step leaves a folder that Usable accepts.
-func TestRobustCreateFailsAfterMarker(t *testing.T) {
-	f := Folder(filepath.Join(t.TempDir(), "new"))
+// TestRobustCreateFailsBeforeReadme: the version folder comes before README.txt,
+// so an interrupted create is still resolvable.
+func TestRobustCreateFailsBeforeReadme(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "new")
 	mkdirAll = func(path string, perm os.FileMode) error {
 		if strings.HasSuffix(path, filepath.Join("objects", "pack")) {
+			_ = os.MkdirAll(filepath.Dir(filepath.Dir(path)), 0o777)
 			return os.ErrPermission
 		}
 		return os.MkdirAll(path, perm)
 	}
 	defer func() { mkdirAll = os.MkdirAll }()
-	if err := f.Create("sha1"); err == nil {
+	if _, err := Create(root, "sha1"); err == nil {
 		t.Fatal("Create succeeded with a blocked objects directory")
 	}
-	if _, err := os.Stat(f.Path(markerName("sha1"))); err != nil {
-		t.Fatalf("marker missing after a failed Create: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "v1-sha1")); err != nil {
+		t.Fatalf("version folder missing after a failed Create: %v", err)
 	}
-	if err := f.Usable(); err != nil {
-		t.Fatalf("folder after a failed Create is unusable: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "README.txt")); !os.IsNotExist(err) {
+		t.Fatalf("README.txt written before the version folder: %v", err)
 	}
 }
 
@@ -155,8 +178,8 @@ func TestRobustWritePackSkipsEmptyPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	g = git.Bare(filepath.Join(root, "repo"))
-	f := Folder(filepath.Join(root, "folder"))
-	if err := f.Create("sha1"); err != nil {
+	f, err := Create(filepath.Join(root, "folder"), "sha1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	tree, err := g.Run("mktree")
@@ -187,8 +210,8 @@ func TestRobustWritePackSkipsEmptyPack(t *testing.T) {
 
 func TestInitCheckoutRewritesAlternates(t *testing.T) {
 	id := "0123456789abcdef0123456789abcdef"
-	f := Folder(filepath.Join(t.TempDir(), "folder"))
-	if err := f.Create("sha1"); err != nil {
+	f, err := Create(filepath.Join(t.TempDir(), "folder"), "sha1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.InitCheckout(id, "sha1"); err != nil {
@@ -221,5 +244,53 @@ func TestRemoveLocks(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
 			t.Errorf("%s exists = %v", name, err == nil)
 		}
+	}
+}
+
+// TestCreateRefusesOtherFormat: Create never writes into a version folder of
+// another object format.
+func TestCreateRefusesOtherFormat(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "folder")
+	if err := os.MkdirAll(filepath.Join(root, "v1-sha256"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(root, "sha1"); err == nil || !strings.Contains(err.Error(), "holds sha256 objects") {
+		t.Fatalf("Create = %v, want a format refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "v1-sha1")); !os.IsNotExist(err) {
+		t.Fatalf("Create made v1-sha1: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "README.txt")); !os.IsNotExist(err) {
+		t.Fatalf("Create wrote README.txt: %v", err)
+	}
+}
+
+// TestCreateRepairsExistingVersionFolder: Create fills in objects/pack and
+// README.txt for an existing version folder.
+func TestCreateRepairsExistingVersionFolder(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "folder")
+	if err := os.MkdirAll(filepath.Join(root, "v1-sha1"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Create(root, "sha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(f.Path("objects", "pack")); err != nil || !fi.IsDir() {
+		t.Fatalf("objects/pack: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "README.txt")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestResolveFileRoot: a file at the root is not a syncfolder folder.
+func TestResolveFileRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(root, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(root); err == nil || !strings.Contains(err.Error(), "is not a git-remote-syncfolder folder") {
+		t.Fatalf("Resolve(file) = %v, want the friendly error", err)
 	}
 }
