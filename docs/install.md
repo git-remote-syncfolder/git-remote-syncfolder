@@ -13,14 +13,23 @@ macOS, for apps that don't, set the `PATH` for all apps with
 
 Update it with `brew upgrade`.
 
-## Go
+## Install script
 
-    go install gitlab.com/git-remote-syncfolder/git-remote-syncfolder@main
+    curl -fsSL https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder/-/raw/main/install.sh | sh
 
-This puts the binary in `$(go env GOPATH)/bin`, which is usually not on `PATH`. Add it in your
+This builds the main branch with a temporary Go, so Go need not be installed, and puts the binary in
+`~/.local/bin`. Run it again to update.
+
+If `~/.local/bin` is not on `PATH`, add it in your
 login-shell profile (`~/.zprofile` for zsh, `~/.profile` for bash):
 
-    export PATH="$PATH:$(go env GOPATH)/bin"
+    export PATH="$HOME/.local/bin:$PATH"
+
+## Go
+
+    GOBIN="$HOME/.local/bin" go install gitlab.com/git-remote-syncfolder/git-remote-syncfolder@main
+
+This puts the binary in `~/.local/bin`; add it to `PATH` as shown above.
 
 ## Nix
 
