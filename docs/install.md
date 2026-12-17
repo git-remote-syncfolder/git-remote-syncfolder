@@ -9,12 +9,9 @@ macOS, for apps that don't, set the `PATH` for all apps with
 
 ## Homebrew
 
-    brew tap git-remote-syncfolder/tap https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder
-    brew install --HEAD git-remote-syncfolder/tap/git-remote-syncfolder
+    brew install git-remote-syncfolder/tap/git-remote-syncfolder
 
-This builds the main branch. Update it with:
-
-    brew upgrade --fetch-HEAD git-remote-syncfolder
+Update it with `brew upgrade`.
 
 ## Go
 
