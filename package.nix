@@ -36,7 +36,7 @@ buildGoModule {
   nativeCheckInputs = [ git ];
 
   meta = {
-    description = "A Git remote helper that allows a synced folder to act as storage for a Git remote";
+    description = "Use a synced folder as a Git remote";
     homepage = "https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder";
     license = lib.licenses.mit;
     mainProgram = "git-remote-syncfolder";

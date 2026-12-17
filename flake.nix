@@ -1,5 +1,5 @@
 {
-  description = "A Git remote helper that allows a synced folder to act as storage for a Git remote";
+  description = "Use a synced folder as a Git remote";
 
   # Builds all outputs; 26.05-darwin is the last branch with Intel Macs.
   # Branch, not a revision: flake.lock pins it.
