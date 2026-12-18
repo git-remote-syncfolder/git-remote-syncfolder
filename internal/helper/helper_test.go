@@ -414,17 +414,36 @@ func TestConcurrentPushesConflict(t *testing.T) {
 	if va["refs/heads/main"] != x {
 		winner, loser, loserID = y, x, idA
 	}
-	want := map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": winner, "refs/heads/main-" + loserID: loser}
+	conflict := "refs/heads/sync-conflict/" + eventlog.ShortID(loserID) + "/main"
+	want := map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": winner, conflict: loser}
 	expectRefs(t, va, want)
 	expectRefs(t, vb, want)
 
 	// A conflict branch accepts only deletes.
-	if err := b.push(pushSpec{"refs/heads/main", "refs/heads/main-" + loserID}); err == nil || !strings.Contains(err.Error(), "merge it into refs/heads/main") {
-		t.Fatalf("push to conflict name: %v", err)
+	if err := b.push(pushSpec{"refs/heads/main", conflict}); err == nil || !strings.Contains(err.Error(), conflict+" has a sync-conflict part and accepts only deletes") {
+		t.Fatalf("push to conflict branch: %v", err)
 	}
 	// The loser deletes its own conflict branch, converging on the winner.
-	b.mustPush(pushSpec{"", "refs/heads/main-" + loserID})
+	b.mustPush(pushSpec{"", conflict})
 	expectRefs(t, a.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": winner})
+}
+
+// TestPushUnderSyncConflictRejected: a name with a sync-conflict part accepts
+// only deletes, even when no conflict branch has that name yet.
+func TestPushUnderSyncConflictRejected(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	for _, dst := range []string{"refs/heads/sync-conflict/0123abcd/main", "refs/heads/Sync-Conflict", "refs/tags/v/sync-conflict"} {
+		if err := a.push(pushSpec{"refs/heads/main", dst}); err == nil || !strings.Contains(err.Error(), "has a sync-conflict part") {
+			t.Fatalf("push to %s: %v", dst, err)
+		}
+	}
+	a.mustPush(pushSpec{"", "refs/heads/sync-conflict/0123abcd/main"})
+	expectRefs(t, a.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x})
 }
 
 func TestPresenceCheckKeepsEarlierState(t *testing.T) {
@@ -551,9 +570,9 @@ func TestCopiedCheckoutTakesNewID(t *testing.T) {
 	// conflict branch named after its checkout ID.
 	refs := a2.list()
 	if refs["refs/heads/main"] == z {
-		expectRefs(t, refs, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": z, "refs/heads/main-" + id: y, "refs/heads/feature": z})
+		expectRefs(t, refs, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": z, "refs/heads/sync-conflict/" + eventlog.ShortID(id) + "/main": y, "refs/heads/feature": z})
 	} else {
-		expectRefs(t, refs, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y, "refs/heads/main-" + newID: z, "refs/heads/feature": z})
+		expectRefs(t, refs, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y, "refs/heads/sync-conflict/" + eventlog.ShortID(newID) + "/main": z, "refs/heads/feature": z})
 	}
 }
 
@@ -597,7 +616,7 @@ func TestCopiedCheckoutLostDeleteFreesName(t *testing.T) {
 	}
 }
 
-// TestConflictDeleteKeepsShownClash: deleting a conflict name does not free
+// TestConflictDeleteKeepsShownClash: deleting a conflict branch does not free
 // the shown ref's name for a clashing push.
 func TestConflictDeleteKeepsShownClash(t *testing.T) {
 	t.Parallel()
@@ -619,12 +638,12 @@ func TestConflictDeleteKeepsShownClash(t *testing.T) {
 	before := a.list()
 	loser := ""
 	for r := range before {
-		if strings.HasPrefix(r, "refs/heads/main-") {
+		if strings.HasPrefix(r, "refs/heads/sync-conflict/") {
 			loser = r
 		}
 	}
 	if loser == "" {
-		t.Fatalf("no conflict name: %v", before)
+		t.Fatalf("no conflict branch: %v", before)
 	}
 	time.Sleep(1100 * time.Millisecond)
 	err := a.push(pushSpec{"", loser}, pushSpec{"refs/heads/main", "refs/heads/main/x"})
@@ -1046,23 +1065,23 @@ func TestPrintStatus(t *testing.T) {
 	var b strings.Builder
 	printStatus(&b, eventlog.Combine(events, noAncestry{}), idA)
 	date := func(d int64) string { return time.Unix(d, 0).Format("2006-01-02 15:04") }
-	width := len("main-" + idA)
+	width := len("sync-conflict/aaaaaaaa/main")
 	row := func(name, value string, d int64, by string) string {
 		return name + strings.Repeat(" ", width-len(name)) + "  " + value + "  " + date(d) + "  " + by + "\n"
 	}
 	want := "HEAD -> main\n" +
-		row("b", "1111111", 200, idB) +
-		row("b-"+idA+"/b", "1111111", 100, "hostA:/a? (this checkout)") +
-		"    renamed: b/b clashes with b, which wins; delete it or push it under another name\n" +
-		row("main", "2222222", 200, idB) +
-		"    diverged: this push wins over main-" + idA + "\n" +
-		row("main-"+idA, "1111111", 100, "hostA:/a? (this checkout)") +
-		"    diverged from main: merge it into main, then delete it\n"
+		row("b", "1111111", 200, "bbbbbbbb") +
+		row("main", "2222222", 200, "bbbbbbbb") +
+		"    diverged: this push wins over sync-conflict/aaaaaaaa/main\n" +
+		row("sync-conflict/aaaaaaaa/b/b", "1111111", 100, "hostA:/a? (this checkout)") +
+		"    conflict branch of b/b, which clashes with b\n" +
+		row("sync-conflict/aaaaaaaa/main", "1111111", 100, "hostA:/a? (this checkout)") +
+		"    conflict branch of main, which diverged\n"
 	if got := b.String(); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
-	// A fetch warns with the sentence --status shows below the renamed name.
-	shown := "b-" + idA + "/b"
+	// A fetch warns with the sentence --status shows below the conflict branch.
+	shown := "sync-conflict/aaaaaaaa/b/b"
 	warnings := viewWarnings(eventlog.Combine(events, noAncestry{}))
 	if len(warnings) != 1 || !strings.HasPrefix(warnings[0], shown+": ") ||
 		!strings.Contains(want, row(shown, "1111111", 100, "hostA:/a? (this checkout)")+"    "+strings.TrimPrefix(warnings[0], shown+": ")+"\n") {
@@ -1070,8 +1089,8 @@ func TestPrintStatus(t *testing.T) {
 	}
 }
 
-// TestPrintStatusDropped: a ref that clashes even when renamed is listed as not
-// shown.
+// TestPrintStatusDropped: a ref that clashes even as a conflict branch is
+// listed as not shown.
 func TestPrintStatusDropped(t *testing.T) {
 	t.Parallel()
 	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
@@ -1082,11 +1101,11 @@ func TestPrintStatusDropped(t *testing.T) {
 	events := []eventlog.Event{
 		{ID: "e1", Checkout: idA, Date: 100, Changes: ch("refs/heads/b/b", c1)},
 		{ID: "e2", Checkout: idB, Date: 200, Changes: ch("refs/heads/b", c2)},
-		{ID: "e3", Checkout: idB, Date: 300, Changes: ch("refs/heads/b-"+idA, c2)},
+		{ID: "e3", Checkout: idB, Date: 300, Changes: ch("refs/heads/sync-conflict/aaaaaaaa/b/b", c2)},
 	}
 	var b strings.Builder
 	printStatus(&b, eventlog.Combine(events, noAncestry{}), idB)
-	if want := "\nnot shown:\n  b/b: clashes with b, even when renamed\n"; !strings.HasSuffix(b.String(), want) {
+	if want := "\nnot shown:\n  sync-conflict/aaaaaaaa/b/b: conflict branch of b/b, but another push has this name\n"; !strings.HasSuffix(b.String(), want) {
 		t.Fatalf("got:\n%s\nwant suffix:\n%s", b.String(), want)
 	}
 	// A fetch warns with the same sentence.
@@ -1096,9 +1115,44 @@ func TestPrintStatusDropped(t *testing.T) {
 	}
 }
 
-// TestPrintStatusRenamedWinner: a conflict name of a renamed winner points at
-// the shown name, since the renamed one accepts no merge.
-func TestPrintStatusRenamedWinner(t *testing.T) {
+// TestDroppedWhyConflictBranch: a conflict branch that is not shown says which
+// ref it is a conflict branch of, and why.
+func TestDroppedWhyConflictBranch(t *testing.T) {
+	t.Parallel()
+	ch := func(ref, value string) []eventlog.Change {
+		return []eventlog.Change{{Ref: testRef(t, ref), Value: testValue(t, strings.Repeat(value, 40))}}
+	}
+	for _, tc := range []struct {
+		name   string
+		events []eventlog.Event
+		want   string
+	}{
+		{"same short ID", []eventlog.Event{
+			{ID: "e1", Checkout: "0123456711111111", Date: 1, Changes: ch("refs/heads/main", "1")},
+			{ID: "e2", Checkout: "0123456722222222", Date: 2, Changes: ch("refs/heads/main", "2")},
+			{ID: "e3", Checkout: "B", Date: 3, Changes: ch("refs/heads/main", "3")},
+		}, "sync-conflict/01234567/main: conflict branch of main, but another push has this name"},
+		{"clashing ref", []eventlog.Event{
+			{ID: "e1", Checkout: "A", Date: 1, Changes: ch("refs/heads/main", "1")},
+			{ID: "e2", Checkout: "B", Date: 3, Changes: ch("refs/heads/main", "2")},
+			{ID: "e3", Checkout: "C", Date: 2, Changes: ch("refs/heads/sync-conflict/A/main/x", "3")},
+		}, "sync-conflict/A/main: conflict branch of main, clashes with sync-conflict/A/main/x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := eventlog.Combine(tc.events, noAncestry{})
+			if len(v.Dropped) != 1 {
+				t.Fatalf("dropped = %v, want one", v.Dropped)
+			}
+			if got := droppedWhy(v.Dropped[0]); got != tc.want {
+				t.Fatalf("droppedWhy = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPrintStatusClashingWinner: a winner shown as a conflict branch because
+// its name clashes says both why it exists and which push it wins over.
+func TestPrintStatusClashingWinner(t *testing.T) {
 	t.Parallel()
 	idA, idB, idC := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
 	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
@@ -1114,12 +1168,28 @@ func TestPrintStatusRenamedWinner(t *testing.T) {
 	printStatus(&b, eventlog.Combine(events, noAncestry{}), idB)
 	out := b.String()
 	for _, want := range []string{
-		"\n    diverged: this push wins over b-" + idA + "/b-" + idA + "\n    renamed: b/b clashes with b, which wins; delete it or push it under another name\n",
-		"\n    diverged from b/b, which is shown as b-" + idC + "/b\n    renamed: b/b-" + idA + " clashes with b, which wins; delete it or push it under another name\n",
+		"\n    diverged: this push wins over sync-conflict/aaaaaaaa/b/b\n    conflict branch of b/b, which clashes with b\n",
+		"\n    conflict branch of b/b, which diverged\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, idA) || strings.Contains(out, idC) {
+		t.Errorf("full checkout ID shown:\n%s", out)
+	}
+}
+
+// TestPrintStatusShortID: a pusher without a name shows as its short ID.
+func TestPrintStatusShortID(t *testing.T) {
+	t.Parallel()
+	id := "0123456789abcdef0123456789abcdef"
+	events := []eventlog.Event{{ID: "e1", Checkout: id, Date: 100,
+		Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, strings.Repeat("1", 40))}}}}
+	var b strings.Builder
+	printStatus(&b, eventlog.Combine(events, noAncestry{}), "")
+	if out := b.String(); !strings.HasSuffix(out, "  01234567\n") {
+		t.Fatalf("pusher not shown as short ID:\n%s", out)
 	}
 }
 
@@ -1332,7 +1402,7 @@ func TestDivergedBlock(t *testing.T) {
 		!strings.Contains(lines[1], "other-host:/Users/m/proj") || strings.Contains(lines[1], "this checkout") {
 		t.Errorf("winner line = %q", lines[1])
 	}
-	if !strings.Contains(lines[2], "main-myid") || !strings.Contains(lines[2], "1111111") ||
+	if !strings.Contains(lines[2], "sync-conflict/myid/main") || !strings.Contains(lines[2], "1111111") ||
 		!strings.Contains(lines[2], "my-host:/Users/m/proj (this checkout)") {
 		t.Errorf("loser line = %q", lines[2])
 	}
@@ -1343,7 +1413,7 @@ func TestDivergedBlock(t *testing.T) {
 			t.Errorf("line %d does not end with the checkout name: %q", i+1, lines[i+1])
 		}
 	}
-	if lines[3] != "your push of main is now main-myid" {
+	if lines[3] != "your push of main is now sync-conflict/myid/main" {
 		t.Errorf("your-push line = %q", lines[3])
 	}
 }
@@ -1353,7 +1423,7 @@ func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
 	var buf strings.Builder
 
 	// A and B push the same commit; C diverges and loses. A's entry has the
-	// same value as the winner, so it has no conflict name and must be omitted.
+	// same value as the winner, so it has no conflict branch and must be omitted.
 	events := []eventlog.Event{
 		{ID: "eA", Checkout: "A", Date: 1,
 			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}},
@@ -1369,14 +1439,37 @@ func TestDivergedBlockSkipsIdenticalValue(t *testing.T) {
 	if !strings.Contains(out, "main diverged") {
 		t.Fatalf("missing header:\n%s", out)
 	}
-	if strings.Contains(out, "main-A") {
-		t.Fatalf("listed an entry without a conflict name:\n%s", out)
+	if strings.Contains(out, "sync-conflict/A/main") {
+		t.Fatalf("listed an entry without a conflict branch:\n%s", out)
 	}
-	if !strings.Contains(out, "main-C") || !strings.Contains(out, "chost:/c (this checkout)") {
-		t.Fatalf("missing conflict entry main-C:\n%s", out)
+	if !strings.Contains(out, "sync-conflict/C/main") || !strings.Contains(out, "chost:/c (this checkout)") {
+		t.Fatalf("missing conflict entry sync-conflict/C/main:\n%s", out)
 	}
-	if !strings.Contains(out, "your push of main is now main-C") {
+	if !strings.Contains(out, "your push of main is now sync-conflict/C/main") {
 		t.Fatalf("missing your-push line:\n%s", out)
+	}
+}
+
+// TestDivergedShortID: conflict branches and unnamed pushers show short IDs.
+func TestDivergedShortID(t *testing.T) {
+	t.Parallel()
+	var buf strings.Builder
+	idA, idB := "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	events := []eventlog.Event{
+		{ID: "e1", Checkout: idA, Date: 2,
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}},
+		{ID: "e2", Checkout: idB, Date: 1,
+			Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/main"), Value: testValue(t, "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}}},
+	}
+	v := eventlog.Combine(events, noAncestry{})
+	(&cache{self: idB, stderr: &buf}).diverged(v, testRef(t, "refs/heads/main"))
+	out := buf.String()
+	if strings.Contains(out, idA) || strings.Contains(out, idB) {
+		t.Fatalf("full checkout ID shown:\n%s", out)
+	}
+	if !strings.Contains(out, "  01234567\n") || !strings.Contains(out, "  fedcba98 (this checkout)\n") ||
+		!strings.Contains(out, "your push of main is now sync-conflict/fedcba98/main\n") {
+		t.Fatalf("short IDs missing:\n%s", out)
 	}
 }
 
@@ -1400,8 +1493,8 @@ func TestDivergedAlignsNonASCII(t *testing.T) {
 	date := func(sec int64) string { return time.Unix(sec, 0).Format("2006-01-02 15:04") }
 	// Only the ref column is padded: the name (here with "Müller") ends the line.
 	want := []string{
-		fmt.Sprintf("  %-10s  %s  %s  %s", "main", "1111111", date(2000000000), "host:/Müller (this checkout)"),
-		fmt.Sprintf("  %-10s  %s  %s  %s", "main-other", "9999999", date(1000000000), "host:/b"),
+		fmt.Sprintf("  %-24s  %s  %s  %s", "main", "1111111", date(2000000000), "host:/Müller (this checkout)"),
+		fmt.Sprintf("  %-24s  %s  %s  %s", "sync-conflict/other/main", "9999999", date(1000000000), "host:/b"),
 	}
 	for i, w := range want {
 		if lines[i+1] != w {
@@ -1441,7 +1534,7 @@ func TestOneLevelRefRejected(t *testing.T) {
 	}
 }
 
-func TestSetHeadSkipsConflictNames(t *testing.T) {
+func TestSetHeadSkipsConflictBranches(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)
 	repo := filepath.Join(root, "repo")
@@ -1461,7 +1554,7 @@ func TestSetHeadSkipsConflictNames(t *testing.T) {
 		return id
 	}
 	c1, c2, c3 := commit("1"), commit("2"), commit("3")
-	if _, err := g.Run("update-ref", "refs/heads/a-B", c2); err != nil {
+	if _, err := g.Run("update-ref", "refs/heads/sync-conflict/B/a", c2); err != nil {
 		t.Fatal(err)
 	}
 	v := eventlog.Combine([]eventlog.Event{
@@ -1469,8 +1562,8 @@ func TestSetHeadSkipsConflictNames(t *testing.T) {
 		{ID: "e2", Checkout: "A", Date: 2, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/a"), Value: testValue(t, c1)}}},
 		{ID: "e3", Checkout: "A", Date: 2, Changes: []eventlog.Change{{Ref: testRef(t, "refs/heads/z"), Value: testValue(t, c3)}}},
 	}, noAncestry{})
-	if _, ok := v.Names[testRef(t, "refs/heads/a-B")]; !ok {
-		t.Fatalf("view has no conflict name a-B: %v", v.Names)
+	if _, ok := v.Conflicts[testRef(t, "refs/heads/sync-conflict/B/a")]; !ok {
+		t.Fatalf("view has no conflict branch sync-conflict/B/a: %v", v.Conflicts)
 	}
 	cur, err := refs(g)
 	if err != nil {
@@ -1510,13 +1603,13 @@ func TestClashStatus(t *testing.T) {
 			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/topic", c1)}}, "refs/heads/topic", nil, "'refs/heads/Topic' exists"},
 		{"loses tie", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp/a", c1)}}},
 			eventlog.Event{Checkout: "B", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1)}}, "refs/heads/tmp", nil, "'refs/heads/tmp/a' exists"},
-		{"dropped", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp/a", c1), set("refs/heads/tmp-B", c1)}}},
+		{"dropped", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp/a", c1), set("refs/heads/sync-conflict/B/tmp", c1)}}},
 			eventlog.Event{Checkout: "B", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1)}}, "refs/heads/tmp", nil, "'refs/heads/tmp/a' exists"},
 		{"deletes the clash", []eventlog.Event{{ID: "e1", Checkout: "A", Date: 1, Changes: []eventlog.Change{set("refs/heads/tmp/a", c1)}}},
 			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1), del("refs/heads/tmp/a", "e1")}}, "refs/heads/tmp", []string{"refs/heads/tmp/a"}, ""},
 		{"both new", nil,
 			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/tmp", c1), set("refs/heads/tmp/a", c1)}}, "refs/heads/tmp/a", nil, "'refs/heads/tmp' exists"},
-		{"merge drops conflict name", []eventlog.Event{
+		{"merge drops conflict branch", []eventlog.Event{
 			{ID: "e1", Checkout: "A", Date: 1, Changes: []eventlog.Change{set("refs/heads/main", c1)}},
 			{ID: "e2", Checkout: "B", Date: 1, Changes: []eventlog.Change{set("refs/heads/main", c2)}}},
 			eventlog.Event{Checkout: "A", Date: 2, Changes: []eventlog.Change{set("refs/heads/main", c1, "e1", "e2")}}, "refs/heads/main", nil, ""},

@@ -697,9 +697,9 @@ func folderSnapshot(t *testing.T, dir string) map[string]string {
 	return m
 }
 
-// setupRenamed returns c, which has a clone of a folder where a's older lost
-// to b's concurrent newer and is shown as older-<idA>.
-func setupRenamed(t *testing.T, older, newer string) (w *world, c *machine, x, idA string) {
+// setupConflictBranch returns c, which has a clone of a folder where a's older
+// lost to b's concurrent newer and is shown as sync-conflict/<short idA>/<older>.
+func setupConflictBranch(t *testing.T, older, newer string) (w *world, c *machine, x, idA string) {
 	t.Helper()
 	w = newWorld(t)
 	a, b, c := w.machine("a"), w.machine("b"), w.machine("c")
@@ -717,7 +717,7 @@ func setupRenamed(t *testing.T, older, newer string) (w *world, c *machine, x, i
 	w.sync(a.folder, c.folder)
 	c.clone(w)
 	refs := w.lsRemote("", "syncfolder::"+c.folder)
-	if refs["refs/heads/"+newer] != x || refs["refs/heads/"+older+"-"+idA] != x {
+	if refs["refs/heads/"+newer] != x || refs[conflictRef(older, idA)] != x {
 		t.Fatalf("unexpected clash view: %v", refs)
 	}
 	return w, c, x, idA
@@ -762,14 +762,14 @@ func TestVisibleClashRejected(t *testing.T) {
 	}
 }
 
-// TestPushToRenamedOriginal: a push to the original name of a shown renamed
-// ref still gets Git's non-fast-forward check, is rejected where it would
+// TestPushToConflictOriginal: a push to the original name of a shown conflict
+// branch still gets Git's non-fast-forward check, is rejected where it would
 // hide the ref it clashes with, and can delete it.
-func TestPushToRenamedOriginal(t *testing.T) {
+func TestPushToConflictOriginal(t *testing.T) {
 	t.Parallel()
 	t.Run("D/F non-fast-forward", func(t *testing.T) {
 		t.Parallel()
-		w, c, x, idA := setupRenamed(t, "feature", "feature/x")
+		w, c, x, idA := setupConflictBranch(t, "feature", "feature/x")
 		w.git(c.work, "checkout", "-q", "-b", "feature", x+"~1")
 		w.commit(c, "w")
 		before := w.logTip(c)
@@ -784,7 +784,7 @@ func TestPushToRenamedOriginal(t *testing.T) {
 			t.Fatal("rejected push recorded an event")
 		}
 		refs := w.lsRemote("", "syncfolder::"+c.folder)
-		if refs["refs/heads/feature/x"] != x || refs["refs/heads/feature-"+idA] != x {
+		if refs["refs/heads/feature/x"] != x || refs[conflictRef("feature", idA)] != x {
 			t.Fatalf("rejected push discarded an entry: %v", refs)
 		}
 	})
@@ -792,7 +792,7 @@ func TestPushToRenamedOriginal(t *testing.T) {
 		older, newer := pair[0], pair[1]
 		t.Run(older+" fast-forward rejected", func(t *testing.T) {
 			t.Parallel()
-			w, c, x, idA := setupRenamed(t, older, newer)
+			w, c, x, idA := setupConflictBranch(t, older, newer)
 			w.git(c.work, "checkout", "-q", "-b", older, x)
 			z := w.commit(c, "z")
 			before, refs := w.logTip(c), w.lsRemote("", "syncfolder::"+c.folder)
@@ -800,10 +800,10 @@ func TestPushToRenamedOriginal(t *testing.T) {
 			if err == nil || !strings.Contains(out, "'refs/heads/"+newer+"' exists") {
 				t.Fatalf("push hiding %s was not rejected: %v\n%s", newer, err, out)
 			}
-			renamed := "refs/heads/" + older + "-" + idA
-			out, err = w.run(c.work, "git", "push", "origin", z+":"+renamed)
-			if err == nil || !strings.Contains(out, "push it under another name") {
-				t.Fatalf("push to the renamed name was not rejected: %v\n%s", err, out)
+			conflict := conflictRef(older, idA)
+			out, err = w.run(c.work, "git", "push", "origin", z+":"+conflict)
+			if err == nil || !strings.Contains(out, conflict+" has a sync-conflict part and accepts only deletes") {
+				t.Fatalf("push to the conflict branch was not rejected: %v\n%s", err, out)
 			}
 			if w.logTip(c) != before {
 				t.Fatal("rejected push recorded an event")
@@ -813,14 +813,14 @@ func TestPushToRenamedOriginal(t *testing.T) {
 			}
 			w.git(c.work, "push", "origin", ":refs/heads/"+older)
 			refs = w.lsRemote("", "syncfolder::"+c.folder)
-			if _, ok := refs[renamed]; ok || refs["refs/heads/"+newer] != x {
+			if _, ok := refs[conflict]; ok || refs["refs/heads/"+newer] != x {
 				t.Fatalf("deleting %s: %v", older, refs)
 			}
 		})
 	}
 	t.Run("case non-fast-forward", func(t *testing.T) {
 		t.Parallel()
-		w, c, x, idA := setupRenamed(t, "Topic", "topic")
+		w, c, x, idA := setupConflictBranch(t, "Topic", "topic")
 		w.git(c.work, "checkout", "-q", "-b", "Topic", x+"~1")
 		w.commit(c, "w")
 		before := w.logTip(c)
@@ -835,7 +835,7 @@ func TestPushToRenamedOriginal(t *testing.T) {
 			t.Fatal("rejected push recorded an event")
 		}
 		refs := w.lsRemote("", "syncfolder::"+c.folder)
-		if refs["refs/heads/topic"] != x || refs["refs/heads/Topic-"+idA] != x {
+		if refs["refs/heads/topic"] != x || refs[conflictRef("Topic", idA)] != x {
 			t.Fatalf("rejected push discarded an entry: %v", refs)
 		}
 	})

@@ -121,7 +121,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	seed := ""
 	if h.st.split {
 		// A copy re-pushes the changes it lost under a new ID; like concurrent
-		// pushes, their clashes resolve by renaming.
+		// pushes, their clashes become conflict branches.
 		lost, err := h.c.log(h.self, "refs/syncfolder/self", "^"+logsPrefix+h.self)
 		if err != nil {
 			return err
@@ -150,7 +150,8 @@ func (h *helper) apply(specs []pushSpec) error {
 	pending.ID = "pending"
 	post := eventlog.Combine(append(slices.Clip(h.st.events), pending), anc)
 	// A delete change frees its ref only if nothing of it stays live; deleting
-	// a conflict name is a delete change on the shown ref too.
+	// deleting a conflict branch is recorded as a delete change on its original
+	// ref too.
 	for _, ch := range ev.Changes {
 		if ch.Value.IsDelete() && len(post.Ref(ch.Ref).Live()) == 0 {
 			deleted[ch.Ref] = true
@@ -201,16 +202,14 @@ func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ance
 			statuses[i] = funnyRefname
 			continue
 		}
-		if e, ok := v.Names[dst]; ok {
-			if s.src != "" {
-				statuses[i] = fmt.Sprintf("%s is a conflict branch and accepts only deletes; merge it into %s", s.dst, e.Ref)
-				if r := slices.IndexFunc(v.Renamed, func(r eventlog.Rename) bool { return r.Shown == dst }); r >= 0 {
-					statuses[i] = fmt.Sprintf("%s is the renamed %s (it clashes with %s) and accepts only deletes; push it under another name", s.dst, e.Ref, v.Renamed[r].Kept)
-				}
-				continue
-			}
-			ch := change(changes, e.Ref)
-			ch.Replaces = append(ch.Replaces, e.ID)
+		if s.src != "" && dst.IsConflict() {
+			statuses[i] = s.dst + " has a sync-conflict part and accepts only deletes"
+			continue
+		}
+		// Only deletes get here for a conflict branch.
+		if c, ok := v.Conflicts[dst]; ok {
+			ch := change(changes, c.Ref)
+			ch.Replaces = append(ch.Replaces, c.ID)
 			continue
 		}
 		ch := change(changes, dst)
@@ -301,18 +300,8 @@ func clashStatus(dst eventlog.RefName, pre, post eventlog.View, deleted map[even
 			return msg(name)
 		}
 	}
-	if _, ok := post.Refs[dst]; ok {
-		return ""
-	}
-	for _, r := range post.Renamed {
-		if r.Name == dst {
-			return msg(r.Kept)
-		}
-	}
-	for _, c := range post.Dropped {
-		if c.Dropped == dst {
-			return msg(c.Kept)
-		}
+	if clash, ok := post.Clash(dst); ok {
+		return msg(clash)
 	}
 	return ""
 }
@@ -398,7 +387,7 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, pos
 		return err
 	}
 	want := post.Values()
-	for name := range post.Names {
+	for name := range post.Conflicts {
 		delete(want, name)
 	}
 	logRef := "refs/syncfolder/log"

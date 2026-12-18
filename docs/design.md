@@ -45,6 +45,7 @@ Paths in this document are inside `v1-{format}/`.
 - A checkout ID is 32 hex characters: a hash of a random seed, the machine and the checkout's Git directory.
   The seed is stored in the local `remote.{name}.syncfolderid` config.
   The machine is its machine ID, or else its hostname; the machine ID is never stored or shown.
+  Conflict branch names and the helper's messages show only its first eight characters.
 - Objects go into new pack files.
   A pack's name is its content hash, so packs never conflict.
 - Each checkout repo uses the shared objects via `alternates`.
@@ -163,8 +164,8 @@ All checkouts compute the same view, the refs they show, from the same logs.
    If there is one, it is the ref.
 5. If there are several, the pushes diverged.
    The newest push keeps the name.
-   Each other one appears as `{ref}-{checkout ID}`, unless it holds the same value.
-   `HEAD` gets no such name; it just shows the newest.
+   Each other one becomes a conflict branch (see Conflict branches), unless it holds the same value.
+   `HEAD` gets none; it just shows the newest.
 
 "Newest" is the push date (by the pushing computer's clock), not the commit date.
 Ties go by checkout ID, then by push ID.
@@ -181,9 +182,7 @@ Other diverged entries that it does not contain stay live.
 So a push never silently discards someone else's work.
 
 A delete is a push without a value.
-Deleting `{ref}-{checkout ID}` replaces only that entry.
-Pushing a commit to such a conflict name is rejected; merge it instead.
-Pushing a commit to a renamed name is rejected too; see Name clashes.
+Deleting a conflict branch replaces only its entry.
 
 ## Pushing
 
@@ -196,7 +195,7 @@ Without them, Git rejects a normal push with "fetch first" and passes a forced o
 So before advertising, the helper copies the objects of all advertised refs into the local repo.
 It changes no ref, like a fetch that updates nothing.
 The cache stays locked until the push ends, so the advertised values stay valid.
-Renamed and dropped names are advertised too, so Git checks pushes to them.
+The names of pushes that lost to a name clash are advertised too, so Git checks pushes to them.
 
 A push that reaches the helper has passed Git's checks.
 An update to a commit that does not contain the shown one is therefore forced, and recorded as such.
@@ -206,29 +205,29 @@ The helper only checks what a Git server checks on its side, plus this remote's 
 - a branch must hold a commit;
 - a ref without a namespace, like `refs/stash`, can only be deleted;
 - `HEAD` can't be pushed; the helper sets it on the first push;
-- a pushed name must not clash with a shown name (see Name clashes);
-- a conflict name accepts only deletes;
+- a pushed name must not clash with a shown name (see Conflict branches);
+- a name with a `sync-conflict` part accepts only deletes;
 - `refs/syncfolder/` is reserved.
 
 If one of these rejects a ref, the whole push is rejected.
 
-## Name clashes
+## Conflict branches
 
-Git can't store some pairs of names together.
-Examples: `feature` and `feature/x`, or `Topic` and `topic` on macOS.
-Like a server, the helper rejects a push that clashes with a shown name.
-Deleting that name in the same push is fine.
-It treats case variants as clashes on every system, since some checkouts can't store both.
+Git can't store some pairs of names together, such as `feature` and `feature/x`, or `Topic` and `topic`.
+The helper treats case variants as clashes on every system, since some checkouts can't store both.
+Like a server, it rejects a push whose name clashes with a shown name, unless the push deletes that name.
 
-Concurrent pushes, and the lost changes a copied checkout pushes again, only meet after syncing:
+Concurrent pushes, and the lost changes a copied checkout pushes again, only meet after syncing.
+A push then loses if pushes diverged (see Combining the logs), or if its name clashes with a newer push's.
+A fetch reports it, and it is shown as a conflict branch:
+its name gets `sync-conflict/{short ID}/` after the namespace, so `refs/heads/main` becomes `refs/heads/sync-conflict/{short ID}/main`.
+`{short ID}` is the first eight characters of the pushing checkout's ID.
 
-- The older push loses.
-- It gets `-{checkout ID}` on its first name part: `feature-{checkout ID}/x`.
-- If even that clashes, it is not shown.
-- Each rename or drop is reported as a warning.
-
-While the other name is shown, the renamed name and its original accept only deletes.
-To update it, push under another name.
+- To keep its change, get it where you want it, usually by merging, then delete the conflict branch.
+- Pushes to a name with a `sync-conflict` part, in any case, are rejected, except deletes.
+  This keeps such names free for conflict branches.
+- If a conflict branch still clashes, for example because two checkout IDs start with the same eight characters,
+  it is not shown, with a warning; `--status` lists it.
 
 ## Local cache
 

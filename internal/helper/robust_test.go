@@ -241,12 +241,15 @@ func TestIncompleteOnlyNeededRefs(t *testing.T) {
 	ch := func(ref, value string) []eventlog.Change {
 		return []eventlog.Change{{Ref: testRef(t, ref), Value: testValue(t, value)}}
 	}
-	// b/b clashes with b even when renamed, so it is dropped.
+	// b/b clashes with b and its conflict branch clashes too, so it is dropped.
 	st := &state{view: eventlog.Combine([]eventlog.Event{
 		{ID: "e1", Checkout: idA, Date: 100, Changes: ch("refs/heads/b/b", c1)},
 		{ID: "e2", Checkout: idB, Date: 200, Changes: ch("refs/heads/b", c2)},
-		{ID: "e3", Checkout: idB, Date: 300, Changes: ch("refs/heads/b-"+idA, c2)},
+		{ID: "e3", Checkout: idB, Date: 300, Changes: ch("refs/heads/sync-conflict/aaaaaaaa/b/b", c2)},
 	}, noAncestry{})}
+	if d := st.view.Dropped; len(d) != 1 || d[0].Ref != testRef(t, "refs/heads/b/b") {
+		t.Fatalf("dropped = %v, want b/b", d)
+	}
 	st.missing = map[eventlog.RefName]string{testRef(t, "refs/heads/b/b"): "b/b: missing"}
 	if err := st.incomplete(false); err != nil {
 		t.Fatalf("fetch blocked by a dropped ref: %v", err)

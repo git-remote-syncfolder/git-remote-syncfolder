@@ -23,19 +23,14 @@ func canonView(v View) string {
 		}
 		b.WriteString("\n")
 	}
-	for _, name := range slices.SortedFunc(maps.Keys(v.Names), compareRefs) {
-		e := v.Names[name]
-		b.WriteString("name " + name.name + " " + e.ID + " " + e.Value.String() + "\n")
-	}
-	renamed := slices.Clone(v.Renamed)
-	slices.SortFunc(renamed, func(x, y Rename) int { return cmp.Or(compareRefs(x.Name, y.Name), compareRefs(x.Shown, y.Shown)) })
-	for _, r := range renamed {
-		b.WriteString("renamed " + r.Name.name + " " + r.Kept.name + " " + r.Shown.name + " " + r.Value.String() + "\n")
+	for _, name := range slices.SortedFunc(maps.Keys(v.Conflicts), compareRefs) {
+		c := v.Conflicts[name]
+		b.WriteString("conflict " + name.name + " " + c.Ref.name + " " + c.Clash.name + " " + c.ID + " " + c.Value.String() + "\n")
 	}
 	dropped := slices.Clone(v.Dropped)
-	slices.SortFunc(dropped, func(x, y Collision) int { return compareRefs(x.Dropped, y.Dropped) })
-	for _, c := range dropped {
-		b.WriteString("dropped " + c.Dropped.name + " " + c.Kept.name + " " + c.Value.String() + "\n")
+	slices.SortFunc(dropped, func(x, y Collision) int { return cmp.Or(compareRefs(x.Branch, y.Branch), strings.Compare(x.ID, y.ID)) })
+	for _, d := range dropped {
+		b.WriteString("dropped " + d.Branch.name + " " + d.Ref.name + " " + d.Clash.name + " " + d.Kept.name + " " + d.ID + " " + d.Value.String() + "\n")
 	}
 	ignored := slices.Clone(v.Ignored)
 	slices.SortFunc(ignored, func(x, y Ignored) int { return compareRefs(x.Ref, y.Ref) })
@@ -48,7 +43,7 @@ func canonView(v View) string {
 // testRefNames is a small alphabet of shown names, including clash pairs.
 var testRefNames = []string{
 	"refs/heads/a", "refs/heads/a/b", "refs/heads/A", "refs/heads/b",
-	"refs/heads/a-A", "refs/heads/a/b/c", "refs/tags/v", "refs/stash", "HEAD",
+	"refs/heads/sync-conflict/A/a", "refs/heads/a/b/c", "refs/tags/v", "refs/stash", "HEAD",
 }
 
 // testValues are the values a change can carry; the graph knows the commits.
@@ -115,14 +110,14 @@ func TestCombineIsPureOverEventSet(t *testing.T) {
 	}
 }
 
-// TestViewPartitionInvariant checks that shown names never clash and that each
-// renamed or dropped original clashes with the name that displaced it.
+// TestViewPartitionInvariant checks that shown names never clash, that each
+// conflict branch of a clash clashes with what it lost to, and that each one
+// not shown clashes with the name that displaced it.
 func TestViewPartitionInvariant(t *testing.T) {
-	var renames, drops int
+	var clashes, drops int
 	for seed := range uint64(40) {
 		rng := rand.New(rand.NewPCG(seed, seed))
 		v := Combine(randomEvents(rng, 1+rng.IntN(6)), graph)
-		renames += len(v.Renamed)
 		drops += len(v.Dropped)
 
 		var shown []RefName
@@ -132,20 +127,16 @@ func TestViewPartitionInvariant(t *testing.T) {
 			}
 			shown = append(shown, ref)
 		}
-		for name := range v.Names {
+		for name, c := range v.Conflicts {
 			if _, both := v.Refs[name]; both {
-				t.Errorf("seed %d: %s is both a ref and a name", seed, name)
+				t.Errorf("seed %d: %s is both a ref and a conflict branch", seed, name)
+			}
+			if c.Branch != name {
+				t.Errorf("seed %d: conflict branch %s stored as %s", seed, c.Branch, name)
 			}
 			shown = append(shown, name)
 		}
-		renamed := slices.Clone(v.Renamed)
-		slices.SortFunc(renamed, func(x, y Rename) int { return compareRefs(x.Shown, y.Shown) })
-		for i, r := range renamed {
-			if i > 0 && r.Shown == renamed[i-1].Shown {
-				t.Errorf("seed %d: shown name %s renamed twice", seed, r.Shown)
-			}
-		}
-		shown = slices.Compact(slices.SortedFunc(slices.Values(shown), compareRefs))
+		shown = slices.SortedFunc(slices.Values(shown), compareRefs)
 		for i, a := range shown {
 			for _, b := range shown[i+1:] {
 				if Clashes(a, b) {
@@ -153,22 +144,23 @@ func TestViewPartitionInvariant(t *testing.T) {
 				}
 			}
 		}
-		for _, r := range v.Renamed {
-			if !Clashes(r.Name, r.Kept) {
-				t.Errorf("seed %d: renamed %s does not clash with kept %s", seed, r.Name, r.Kept)
+		for _, c := range v.Conflicts {
+			if c.Clash == (RefName{}) {
+				continue
 			}
-			if _, ok := v.Names[r.Shown]; !ok {
-				t.Errorf("seed %d: renamed shown %s is not a name", seed, r.Shown)
+			clashes++
+			if !Clashes(c.Ref, c.Clash) {
+				t.Errorf("seed %d: %s does not clash with %s", seed, c.Ref, c.Clash)
 			}
 		}
-		for _, c := range v.Dropped {
-			if !Clashes(c.Dropped, c.Kept) {
-				t.Errorf("seed %d: dropped %s does not clash with kept %s", seed, c.Dropped, c.Kept)
+		for _, d := range v.Dropped {
+			if !Clashes(d.Branch, d.Kept) {
+				t.Errorf("seed %d: dropped %s does not clash with kept %s", seed, d.Branch, d.Kept)
 			}
 		}
 	}
-	if renames == 0 || drops == 0 {
-		t.Fatalf("generator produced %d renames and %d drops, want both exercised", renames, drops)
+	if clashes == 0 || drops == 0 {
+		t.Fatalf("generator produced %d clashes and %d drops, want both exercised", clashes, drops)
 	}
 }
 
@@ -195,7 +187,7 @@ func TestCombineSamePeeledCommitKeepsAllLive(t *testing.T) {
 		ev(t, "e1", "A", 1, "refs/heads/b updated to t1\n"),
 		ev(t, "e2", "B", 2, "refs/heads/b updated to c1\n"),
 	}, graph)
-	checkView(t, v, map[string]string{"refs/heads/b": "c1", "refs/heads/b-A": "t1"})
+	checkView(t, v, map[string]string{"refs/heads/b": "c1", "refs/heads/sync-conflict/A/b": "t1"})
 	if live := v.Refs[r("refs/heads/b")].Live(); len(live) != 2 {
 		t.Fatalf("%d live entries, want both candidates live", len(live))
 	}

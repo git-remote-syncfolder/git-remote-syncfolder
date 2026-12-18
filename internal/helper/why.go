@@ -3,30 +3,44 @@ package helper
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 )
 
 // Each explanation of the view has one sentence here, which both fetch
-// warnings and --status use.
+// warnings and --status use. They state facts; docs/design.md says what to do.
 
-// renamedWhy explains a name shown renamed because it clashes.
-func renamedWhy(r eventlog.Rename) string {
-	return fmt.Sprintf("renamed: %s clashes with %s, which wins; delete it or push it under another name",
-		shortRef(r.Name.String()), shortRef(r.Kept.String()))
+// winsWhy explains a push that wins over the conflict branches losers.
+func winsWhy(losers []string) string {
+	return "diverged: this push wins over " + strings.Join(losers, ", ")
 }
 
-// droppedWhy explains a ref that is not shown because it clashes even when renamed.
+// conflictWhy explains a conflict branch: its ref diverged, or clashes.
+func conflictWhy(c eventlog.Conflict) string {
+	if c.Clash == (eventlog.RefName{}) {
+		return fmt.Sprintf("conflict branch of %s, which diverged", shortRef(c.Ref.String()))
+	}
+	return fmt.Sprintf("conflict branch of %s, which clashes with %s", shortRef(c.Ref.String()), shortRef(c.Clash.String()))
+}
+
+// droppedWhy explains a conflict branch that is not shown.
 func droppedWhy(d eventlog.Collision) string {
-	return fmt.Sprintf("%s: clashes with %s, even when renamed", shortRef(d.Dropped.String()), shortRef(d.Kept.String()))
+	branch, ref := shortRef(d.Branch.String()), shortRef(d.Ref.String())
+	if d.Branch == d.Kept {
+		return fmt.Sprintf("%s: conflict branch of %s, but another push has this name", branch, ref)
+	}
+	return fmt.Sprintf("%s: conflict branch of %s, clashes with %s", branch, ref, shortRef(d.Kept.String()))
 }
 
 // viewWarnings lists what a fetch warns about the view on every refresh: each
-// renamed name and each dropped ref, sorted.
+// conflict branch of a clash and each conflict branch not shown, sorted.
 func viewWarnings(v eventlog.View) []string {
 	var lines []string
-	for _, r := range v.Renamed {
-		lines = append(lines, shortRef(r.Shown.String())+": "+renamedWhy(r))
+	for name, c := range v.Conflicts {
+		if c.Clash != (eventlog.RefName{}) {
+			lines = append(lines, shortRef(name.String())+": "+conflictWhy(c))
+		}
 	}
 	for _, d := range v.Dropped {
 		lines = append(lines, "not shown: "+droppedWhy(d))

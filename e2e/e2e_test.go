@@ -22,9 +22,29 @@ import (
 )
 
 var (
-	hex32    = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	objectID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	hex32        = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	objectID     = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	mainConflict = regexp.MustCompile(`^refs/heads/sync-conflict/[0-9a-f]{8}/main$`)
 )
+
+// shortID is how names and messages show a checkout ID: its first eight characters.
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// conflictBranch returns the branch name, without refs/heads/, of the conflict
+// branch for name and checkout id.
+func conflictBranch(name, id string) string {
+	return "sync-conflict/" + shortID(id) + "/" + name
+}
+
+// conflictRef returns the refs/heads/ ref of conflictBranch.
+func conflictRef(name, id string) string {
+	return "refs/heads/" + conflictBranch(name, id)
+}
 
 // objFormat is a git object format; the version folder name encodes it.
 type objFormat string
@@ -467,10 +487,20 @@ func assertLayout(t *testing.T, folder, id string, format objFormat) {
 	}
 }
 
+// isConflictRef reports whether any path part of ref is sync-conflict, in any case.
+func isConflictRef(ref string) bool {
+	for _, p := range strings.Split(ref, "/") {
+		if strings.EqualFold(p, "sync-conflict") {
+			return true
+		}
+	}
+	return false
+}
+
 func assertNoConflict(t *testing.T, refs map[string]string) {
 	t.Helper()
 	for r := range refs {
-		if strings.HasPrefix(r, "refs/heads/main-") {
+		if isConflictRef(r) {
 			t.Fatalf("unexpected conflict branch %s", r)
 		}
 	}
@@ -480,7 +510,7 @@ func assertNoConflict(t *testing.T, refs map[string]string) {
 func mainFamily(refs map[string]string) map[string]string {
 	m := map[string]string{}
 	for r, v := range refs {
-		if r == "refs/heads/main" || strings.HasPrefix(r, "refs/heads/main-") {
+		if r == "refs/heads/main" || mainConflict.MatchString(r) {
 			m[r] = v
 		}
 	}
@@ -643,18 +673,19 @@ func testConcurrentPushConflict(t *testing.T, w *world, format objFormat) {
 	winner, loser, winnerCommit, loserCommit, loserID := conflictParts(w, a, b, y, z)
 
 	// Both checkouts agree: the newest push is main, the loser's commit is a
-	// conflict branch named after its checkout ID.
+	// conflict branch named after its checkout's short ID.
+	conflict := conflictBranch("main", loserID)
 	if got := w.revParse(a.work, "origin/main"); got != winnerCommit {
 		t.Fatalf("a origin/main = %s, want winner %s", got, winnerCommit)
 	}
-	if got := w.revParse(a.work, "origin/main-"+loserID); got != loserCommit {
-		t.Fatalf("a origin/main-%s = %s, want %s", loserID, got, loserCommit)
+	if got := w.revParse(a.work, "origin/"+conflict); got != loserCommit {
+		t.Fatalf("a origin/%s = %s, want %s", conflict, got, loserCommit)
 	}
 	if got := w.revParse(b.work, "origin/main"); got != winnerCommit {
 		t.Fatalf("b origin/main = %s, want winner %s", got, winnerCommit)
 	}
-	if got := w.revParse(b.work, "origin/main-"+loserID); got != loserCommit {
-		t.Fatalf("b origin/main-%s = %s, want %s", loserID, got, loserCommit)
+	if got := w.revParse(b.work, "origin/"+conflict); got != loserCommit {
+		t.Fatalf("b origin/%s = %s, want %s", conflict, got, loserCommit)
 	}
 
 	// The loser's plain push does not fast-forward and is rejected by Git.
@@ -679,7 +710,7 @@ func testConcurrentPushConflict(t *testing.T, w *world, format objFormat) {
 	w.git(b.work, "merge-base", "--is-ancestor", y, "origin/main")
 	w.git(b.work, "merge-base", "--is-ancestor", z, "origin/main")
 	assertNoConflict(t, w.lsRemote("", "syncfolder::"+b.folder))
-	if out := w.git(b.work, "branch", "-r"); strings.Contains(out, "origin/main-"+idA) || strings.Contains(out, "origin/main-"+idB) {
+	if out := w.git(b.work, "branch", "-r"); strings.Contains(out, "origin/"+conflictBranch("main", idA)) || strings.Contains(out, "origin/"+conflictBranch("main", idB)) {
 		t.Fatalf("stale conflict branch not pruned: %s", out)
 	}
 }
@@ -726,14 +757,18 @@ func testConflictMessage(t *testing.T, w *world, format objFormat) {
 	}
 
 	// Both checkouts report the divergence and the loser's entry.
+	conflict := conflictBranch("main", loserID)
 	for _, out := range []string{stderrWinner, stderrLoser} {
 		for _, want := range []string{
 			"main diverged; the push listed first wins",
-			"main-" + loserID,
+			conflict,
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("stderr missing %q:\n%s", want, out)
 			}
+		}
+		if strings.Contains(out, loserID) {
+			t.Errorf("stderr shows the full checkout ID:\n%s", out)
 		}
 	}
 	// The winner's own entry is marked, and it has no "your push" line.
@@ -742,7 +777,7 @@ func testConflictMessage(t *testing.T, w *world, format objFormat) {
 	}
 	// The loser is told its push ended up as the conflict branch.
 	if !strings.Contains(stderrLoser, "(this checkout)") ||
-		!strings.Contains(stderrLoser, "your push of main is now main-"+loserID) {
+		!strings.Contains(stderrLoser, "your push of main is now "+conflict) {
 		t.Errorf("loser stderr:\n%s", stderrLoser)
 	}
 	// The loser's checkout name (hostname:path) appears in both.
@@ -789,7 +824,7 @@ func TestConflictMessageQuiet(t *testing.T) {
 		t.Fatalf("main = %s, want %s or %s", got, y, z)
 	}
 	for r := range refs {
-		if strings.HasPrefix(r, "refs/heads/main-") {
+		if isConflictRef(r) {
 			return
 		}
 	}
@@ -820,7 +855,7 @@ func TestAnonymousSessionNoConflictBlock(t *testing.T) {
 		if strings.Contains(stderr, "diverged") {
 			t.Fatalf("ls-remote %d printed a conflict block:\n%s", i, stderr)
 		}
-		if !strings.Contains(stdout, "refs/heads/main-") {
+		if !regexp.MustCompile(`refs/heads/sync-conflict/[0-9a-f]{8}/main`).MatchString(stdout) {
 			t.Fatalf("ls-remote %d: no conflict branch:\n%s", i, stdout)
 		}
 	}
@@ -910,9 +945,12 @@ func TestConflictMessageTwoRefs(t *testing.T) {
 		if tc.winner == a {
 			loser, id = b, idB
 		}
-		want := "your push of " + tc.ref + " is now " + tc.ref + "-" + id
+		want := "your push of " + tc.ref + " is now " + conflictBranch(tc.ref, id)
 		if !strings.Contains(byMachine[loser], want) {
 			t.Errorf("%s loser missing %q:\n%s", tc.ref, want, byMachine[loser])
+		}
+		if strings.Contains(byMachine[loser], id) {
+			t.Errorf("%s loser shows the full checkout ID:\n%s", tc.ref, byMachine[loser])
 		}
 		for _, out := range []string{byMachine[tc.winner], outC} {
 			if strings.Contains(out, "your push of "+tc.ref+" ") {
@@ -982,7 +1020,7 @@ func TestLoserForcePushDropsOwnEntry(t *testing.T) {
 	w.git(a.work, "fetch", "origin")
 	w.git(b.work, "fetch", "origin")
 
-	if refs := w.lsRemote("", "syncfolder::"+a.folder); refs["refs/heads/main-"+loserID] != "" {
+	if refs := w.lsRemote("", "syncfolder::"+a.folder); refs[conflictRef("main", loserID)] != "" {
 		t.Fatalf("loser's own entry lingered: %v", refs)
 	}
 	assertNoConflict(t, w.lsRemote("", "syncfolder::"+a.folder))
@@ -1044,7 +1082,7 @@ func TestDeleteConflictBranch(t *testing.T) {
 	winner, loser, winnerCommit, _, loserID := conflictParts(w, a, b, y, z)
 
 	// The loser deletes its own conflict branch, converging on the winner.
-	w.git(loser.work, "push", "origin", ":main-"+loserID)
+	w.git(loser.work, "push", "origin", ":"+conflictBranch("main", loserID))
 	w.sync(loser.folder, winner.folder)
 
 	refs := w.lsRemote("", "syncfolder::"+winner.folder)
@@ -1068,10 +1106,14 @@ func TestPushToConflictRejected(t *testing.T) {
 	_, _, _, loserCommit, loserID := conflictParts(w, a, b, y, z)
 
 	h := w.commit(a, "evil")
-	if out, err := w.run(a.work, "git", "push", "origin", h+":refs/heads/main-"+loserID); err == nil {
-		t.Fatalf("push to conflict name succeeded: %s", out)
+	conflict := conflictRef("main", loserID)
+	// Forced, so Git passes it to the helper even if h is no fast-forward.
+	if out, err := w.run(a.work, "git", "push", "origin", "+"+h+":"+conflict); err == nil {
+		t.Fatalf("push to conflict branch succeeded: %s", out)
+	} else if !strings.Contains(out, conflict+" has a sync-conflict part and accepts only deletes") {
+		t.Fatalf("push to conflict branch was not rejected: %s", out)
 	}
-	if got := w.lsRemote(a.work, "origin")["refs/heads/main-"+loserID]; got != loserCommit {
+	if got := w.lsRemote(a.work, "origin")[conflict]; got != loserCommit {
 		t.Fatalf("conflict branch = %s, want %s", got, loserCommit)
 	}
 }
@@ -1150,14 +1192,15 @@ func TestRewriteForcePush(t *testing.T) {
 	if got := w.revParse(a.work, "origin/main"); got != winner {
 		t.Fatalf("a origin/main = %s, want winner %s", got, winner)
 	}
-	if got := w.revParse(a.work, "origin/main-"+loserID); got != loser {
-		t.Fatalf("a origin/main-%s = %s, want %s", loserID, got, loser)
+	conflict := conflictBranch("main", loserID)
+	if got := w.revParse(a.work, "origin/"+conflict); got != loser {
+		t.Fatalf("a origin/%s = %s, want %s", conflict, got, loser)
 	}
 	if got := w.revParse(b.work, "origin/main"); got != winner {
 		t.Fatalf("b origin/main = %s, want winner %s", got, winner)
 	}
-	if got := w.revParse(b.work, "origin/main-"+loserID); got != loser {
-		t.Fatalf("b origin/main-%s = %s, want %s", loserID, got, loser)
+	if got := w.revParse(b.work, "origin/"+conflict); got != loser {
+		t.Fatalf("b origin/%s = %s, want %s", conflict, got, loser)
 	}
 }
 
@@ -1408,8 +1451,8 @@ func TestCopiedCheckoutTakesNewIDBeforeWriting(t *testing.T) {
 		t.Fatalf("main = %s, want %s: %v", refs["refs/heads/main"], y, refs)
 	}
 	for r := range refs {
-		if strings.HasPrefix(r, "refs/heads/main-") {
-			t.Fatalf("unexpected conflict name %s: %v", r, refs)
+		if isConflictRef(r) {
+			t.Fatalf("unexpected conflict branch %s: %v", r, refs)
 		}
 	}
 	if _, _, err := w.gitSplit(a.work, "merge-base", "--is-ancestor", z, "origin/main"); err != nil {
@@ -1454,8 +1497,8 @@ func TestMovedCheckoutTakesNewID(t *testing.T) {
 		t.Fatalf("refs after the move = %v, want main %s and feature %s", refs, y, x)
 	}
 	for r := range refs {
-		if strings.HasPrefix(r, "refs/heads/main-") {
-			t.Fatalf("unexpected conflict name %s: %v", r, refs)
+		if isConflictRef(r) {
+			t.Fatalf("unexpected conflict branch %s: %v", r, refs)
 		}
 	}
 	original := dataPath(t, a.folder, id+".git")
@@ -1495,8 +1538,8 @@ func TestOldCheckoutIDKeepsWorking(t *testing.T) {
 		t.Fatalf("refs after the push = %v, want main %s and feature %s", refs, y, x)
 	}
 	for r := range refs {
-		if strings.HasPrefix(r, "refs/heads/main-") {
-			t.Fatalf("unexpected conflict name %s: %v", r, refs)
+		if isConflictRef(r) {
+			t.Fatalf("unexpected conflict branch %s: %v", r, refs)
 		}
 	}
 	mustExist(t, dataPath(t, a.folder, old+".git"))
@@ -2020,8 +2063,8 @@ func TestInvalidEventKeepsEarlierState(t *testing.T) {
 	}
 }
 
-// TestRefCollisionsDoNotBrickCache: clashing refs are renamed, and later
-// fetches keep working.
+// TestRefCollisionsDoNotBrickCache: clashing refs become conflict branches, and
+// later fetches keep working.
 func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -2048,10 +2091,10 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fetch: %v\n%s", err, stderr)
 		}
-		// Fetch warns with the sentence --status shows below the renamed name.
-		if !regexp.MustCompile(`(?m)^git-remote-syncfolder: (feature-[0-9a-f]{32}/x: renamed: feature/x clashes with feature|feature-[0-9a-f]{32}: renamed: feature clashes with feature/x), which wins; delete it or push it under another name$`).MatchString(stderr) ||
-			!regexp.MustCompile(`(?m)^git-remote-syncfolder: (Topic-[0-9a-f]{32}: renamed: Topic clashes with topic|topic-[0-9a-f]{32}: renamed: topic clashes with Topic), which wins; delete it or push it under another name$`).MatchString(stderr) {
-			t.Errorf("rename warnings missing:\n%s", stderr)
+		// Fetch warns with the sentence --status shows below the conflict branch.
+		if !regexp.MustCompile(`(?m)^git-remote-syncfolder: (sync-conflict/[0-9a-f]{8}/feature/x: conflict branch of feature/x, which clashes with feature|sync-conflict/[0-9a-f]{8}/feature: conflict branch of feature, which clashes with feature/x)$`).MatchString(stderr) ||
+			!regexp.MustCompile(`(?m)^git-remote-syncfolder: (sync-conflict/[0-9a-f]{8}/Topic: conflict branch of Topic, which clashes with topic|sync-conflict/[0-9a-f]{8}/topic: conflict branch of topic, which clashes with Topic)$`).MatchString(stderr) {
+			t.Errorf("clash warnings missing:\n%s", stderr)
 		}
 	}
 	if got := w.revParse(a.work, "origin/main"); got != x {
@@ -2059,18 +2102,19 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 	}
 
 	refs := w.lsRemote("", "syncfolder::"+a.folder)
-	winner, renamedCase := "", ""
+	caseConflict := regexp.MustCompile(`^refs/heads/sync-conflict/[0-9a-f]{8}/[Tt]opic$`)
+	winner, conflictCase := "", ""
 	for ref := range refs {
 		switch ref {
 		case "refs/heads/Topic", "refs/heads/topic":
 			winner = ref
 		}
-		if strings.HasPrefix(strings.ToLower(ref), "refs/heads/topic-") {
-			renamedCase = ref
+		if caseConflict.MatchString(ref) {
+			conflictCase = ref
 		}
 	}
-	if winner == "" || renamedCase == "" {
-		t.Fatalf("case variant not renamed: %v", refs)
+	if winner == "" || conflictCase == "" {
+		t.Fatalf("case variant is not a conflict branch: %v", refs)
 	}
 	loser := "refs/heads/topic"
 	if winner == loser {
@@ -2083,20 +2127,20 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 	if got := w.lsRemote("", "syncfolder::"+a.folder); !maps.Equal(got, refs) {
 		t.Fatalf("rejected push changed refs: %v, want %v", got, refs)
 	}
-	w.git(a.work, "push", "origin", ":"+renamedCase)
+	w.git(a.work, "push", "origin", ":"+conflictCase)
 	w.git(a.work, "fetch", "origin")
 	refs = w.lsRemote("", "syncfolder::"+a.folder)
-	if _, ok := refs[renamedCase]; ok {
-		t.Fatalf("renamed branch survived delete: %v", refs)
+	if _, ok := refs[conflictCase]; ok {
+		t.Fatalf("conflict branch survived delete: %v", refs)
 	}
 	if _, ok := refs[winner]; !ok {
-		t.Fatalf("deleting the renamed branch removed the winner: %v", refs)
+		t.Fatalf("deleting the conflict branch removed the winner: %v", refs)
 	}
 }
 
-// TestConflictNameDFDoesNotBrickCache: a conflict name that would collide
-// D/F with a real ref is renamed, so repeated fetches keep working.
-func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
+// TestConflictBranchDFDoesNotBrickCache: a conflict branch that would collide
+// D/F with a real ref in a log is not shown, so repeated fetches keep working.
+func TestConflictBranchDFDoesNotBrickCache(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a, b, c := w.machine("a"), w.machine("b"), w.machine("c")
@@ -2111,29 +2155,40 @@ func TestConflictNameDFDoesNotBrickCache(t *testing.T) {
 	z := w.pushCommit(b, "z")
 	_, _, _, _, loserID := conflictParts(w, a, b, y, z)
 
-	// c has not seen the conflict name yet, so its push is accepted.
+	// c has not seen the conflict branch yet, but the push rule still rejects it.
 	time.Sleep(1100 * time.Millisecond)
-	real := "main-" + loserID + "/x"
-	w.git(c.work, "push", "origin", x+":refs/heads/"+real)
+	real := conflictRef("main", loserID) + "/x"
+	if out, err := w.run(c.work, "git", "push", "origin", x+":"+real); err == nil ||
+		!strings.Contains(out, "has a sync-conflict part") {
+		t.Fatalf("push under a sync-conflict path: %v\n%s", err, out)
+	}
+	// A log can hold the name anyway: push once so c has a log, then replace
+	// it with one that holds the name.
+	w.git(c.work, "push", "origin", x+":refs/heads/seed")
+	w.replaceLog(c, real+" updated to "+x)
 	w.syncBoth(a.folder, c.folder)
 
+	conflict := conflictBranch("main", loserID)
 	for range 2 {
 		_, stderr, err := w.gitSplit(a.work, "fetch", "origin")
 		if err != nil {
 			t.Fatalf("fetch: %v\n%s", err, stderr)
 		}
-		if want := "main-" + loserID + "-" + loserID + ": renamed: main-" + loserID + " clashes with " + real + ", which wins; delete it or push it under another name"; !strings.Contains(stderr, want) {
+		if want := "not shown: " + conflict + ": conflict branch of main, clashes with " + strings.TrimPrefix(real, "refs/heads/"); !strings.Contains(stderr, want) {
 			t.Errorf("warning missing %q:\n%s", want, stderr)
 		}
 	}
-	shown := "refs/heads/main-" + loserID + "-" + loserID
-	if _, ok := w.lsRemote("", "syncfolder::"+a.folder)[shown]; !ok {
-		t.Fatalf("renamed conflict name %s not fetchable", shown)
+	refs := w.lsRemote("", "syncfolder::"+a.folder)
+	if _, ok := refs[real]; !ok {
+		t.Fatalf("ref %s from the log not fetchable: %v", real, refs)
+	}
+	if _, ok := refs[conflictRef("main", loserID)]; ok {
+		t.Fatalf("conflict branch %s that clashes is shown: %v", conflict, refs)
 	}
 }
 
 // TestStatus: --status shows the refs of the last fetch, who pushed them and
-// why conflict names exist, finds the remote like --log, and changes nothing.
+// why conflict branches exist, finds the remote like --log, and changes nothing.
 func TestStatus(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -2151,7 +2206,8 @@ func TestStatus(t *testing.T) {
 	w.sync(b.folder, a.folder)
 
 	id := w.id(a)
-	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n" +
+	conflict := conflictBranch("main", loserID)
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + shortID(id) + ")\n" +
 		"as of the last fetch or push; git fetch origin updates it\n\n"
 	before := snapshot(t, a.work) + snapshot(t, a.folder)
 	for _, args := range [][]string{{"--status"}, {"--status", "origin"}} {
@@ -2165,9 +2221,9 @@ func TestStatus(t *testing.T) {
 		for _, want := range []*regexp.Regexp{
 			regexp.MustCompile(`(?m)^HEAD -> main$`),
 			regexp.MustCompile(`(?m)^main +` + winnerCommit[:7] + ` `),
-			regexp.MustCompile(`(?m)^    diverged: this push wins over main-` + loserID + `$`),
-			regexp.MustCompile(`(?m)^main-` + loserID + ` +` + loserCommit[:7] + ` `),
-			regexp.MustCompile(`(?m)^    diverged from main: merge it into main, then delete it$`),
+			regexp.MustCompile(`(?m)^    diverged: this push wins over ` + conflict + `$`),
+			regexp.MustCompile(`(?m)^` + conflict + ` +` + loserCommit[:7] + ` `),
+			regexp.MustCompile(`(?m)^    conflict branch of main, which diverged$`),
 		} {
 			if !want.MatchString(out) {
 				t.Errorf("%v: missing %s:\n%s", args, want, out)
@@ -2364,7 +2420,7 @@ func TestStatusRelativeURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := w.id(a)
-	header := "origin  syncfolder::../folder  (this checkout: " + id[:7] + "..)\n" +
+	header := "origin  syncfolder::../folder  (this checkout: " + shortID(id) + ")\n" +
 		"as of the last fetch or push; git fetch origin updates it\n\n"
 	if !strings.HasPrefix(out, header) {
 		t.Fatalf("status header:\n%q\nwant prefix %q", out, header)
@@ -2389,7 +2445,7 @@ func TestStatusInsteadOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := w.id(a)
-	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n" +
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + shortID(id) + ")\n" +
 		"as of the last fetch or push; git fetch origin updates it\n\n"
 	if !strings.HasPrefix(out, header) {
 		t.Fatalf("status header:\n%q\nwant prefix %q", out, header)
@@ -2420,7 +2476,7 @@ func TestStatusMissingFolder(t *testing.T) {
 	if after := w.localConfig(a.work); after != beforeMissingFolder {
 		t.Errorf("--status changed the local config:\n%s\nvs\n%s", beforeMissingFolder, after)
 	}
-	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + id[:7] + "..)\n" +
+	header := "origin  syncfolder::" + a.folder + "  (this checkout: " + shortID(id) + ")\n" +
 		"as of the last fetch or push; git fetch origin updates it\n\n"
 	if stdout != header {
 		t.Fatalf("stdout = %q, want header only %q", stdout, header)

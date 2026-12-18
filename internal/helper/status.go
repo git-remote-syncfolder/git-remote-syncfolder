@@ -18,8 +18,8 @@ import (
 )
 
 // Status prints the refs of a syncfolder remote as this checkout's last fetch
-// or push cached them: who pushed each one and why conflict and renamed names
-// exist. It changes nothing.
+// or push cached them: who pushed each one and why conflict branches exist.
+// It changes nothing.
 func Status(args []string) error {
 	r, rest, err := findRemote(args)
 	if err != nil {
@@ -47,8 +47,8 @@ func Status(args []string) error {
 			return err
 		}
 	}
-	fmt.Printf("%s  %s  (this checkout: %s..)\nas of the last fetch or push; git fetch %s updates it\n\n",
-		Sanitize(r.name), Sanitize(r.url), abbrev(r.id), Sanitize(r.name))
+	fmt.Printf("%s  %s  (this checkout: %s)\nas of the last fetch or push; git fetch %s updates it\n\n",
+		Sanitize(r.name), Sanitize(r.url), eventlog.ShortID(r.id), Sanitize(r.name))
 	if format == "" {
 		warnTo(nil, "%s does not exist yet; the first push creates it", path)
 		return nil
@@ -85,36 +85,27 @@ func readView(dir string, stderr io.Writer) (eventlog.View, error) {
 // not shown and why.
 func printStatus(out io.Writer, v eventlog.View, self string) {
 	type row struct {
-		name, orig eventlog.RefName
-		e          eventlog.Entry
-	}
-	renamed := map[eventlog.RefName]eventlog.Rename{}
-	for _, r := range v.Renamed {
-		renamed[r.Shown] = r
+		name     eventlog.RefName
+		e        eventlog.Entry
+		conflict *eventlog.Conflict // nil for a ref shown under its own name
 	}
 	var rows []row
 	for ref, rv := range v.Refs {
 		if !ref.IsHEAD() {
-			rows = append(rows, row{ref, ref, rv.Live()[0]})
+			rows = append(rows, row{ref, rv.Live()[0], nil})
 		}
 	}
-	for name, e := range v.Names {
-		orig := name
-		if r, ok := renamed[name]; ok {
-			orig = r.Name
-		}
-		rows = append(rows, row{name, orig, e})
+	for name, c := range v.Conflicts {
+		rows = append(rows, row{name, c.Entry, &c})
 	}
 	slices.SortFunc(rows, func(x, y row) int { return strings.Compare(x.name.String(), y.name.String()) })
 
-	// A row is a conflict name when it was not pushed under its original name.
-	winner := map[eventlog.RefName]string{}
+	// A row is its ref's winner unless it is a conflict branch because pushes diverged.
+	winner := func(r row) bool { return r.conflict == nil || r.conflict.Clash != eventlog.RefName{} }
 	losers := map[eventlog.RefName][]string{}
 	width := 0
 	for _, r := range rows {
-		if r.orig == r.e.Ref {
-			winner[r.e.Ref] = shortRef(r.name.String())
-		} else {
+		if !winner(r) {
 			losers[r.e.Ref] = append(losers[r.e.Ref], shortRef(r.name.String()))
 		}
 		width = max(width, utf8.RuneCountInString(Sanitize(shortRef(r.name.String()))))
@@ -132,28 +123,18 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 		} else {
 			value = "-> " + shortRef(value)
 		}
-		by := cmp.Or(r.e.Name, r.e.Checkout)
+		by := cmp.Or(r.e.Name, eventlog.ShortID(r.e.Checkout))
 		if r.e.Checkout == self {
 			by += " (this checkout)"
 		}
 		fmt.Fprintf(out, "%-*s  %s  %s  %s\n", width, Sanitize(shortRef(r.name.String())), Sanitize(value),
 			time.Unix(r.e.Date, 0).Format("2006-01-02 15:04"), Sanitize(by))
 		var why []string
-		if base := shortRef(r.e.Ref.String()); r.orig != r.e.Ref {
-			// Only a winner under its own name accepts the merge.
-			switch shown, ok := winner[r.e.Ref]; {
-			case shown == base:
-				why = append(why, fmt.Sprintf("diverged from %s: merge it into %s, then delete it", base, base))
-			case ok:
-				why = append(why, fmt.Sprintf("diverged from %s, which is shown as %s", base, shown))
-			default:
-				why = append(why, fmt.Sprintf("diverged from %s, which is not shown", base))
-			}
-		} else if l := losers[r.e.Ref]; len(l) > 0 {
-			why = append(why, "diverged: this push wins over "+strings.Join(l, ", "))
+		if l := losers[r.e.Ref]; len(l) > 0 && winner(r) {
+			why = append(why, winsWhy(l))
 		}
-		if rn, ok := renamed[r.name]; ok {
-			why = append(why, renamedWhy(rn))
+		if r.conflict != nil {
+			why = append(why, conflictWhy(*r.conflict))
 		}
 		for _, w := range why {
 			fmt.Fprintf(out, "    %s\n", Sanitize(w))

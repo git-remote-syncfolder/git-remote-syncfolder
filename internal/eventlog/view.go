@@ -30,18 +30,19 @@ type RefView struct{ candidates, live []Entry }
 // Live returns the live entries, winner first.
 func (rv RefView) Live() []Entry { return rv.live }
 
-// Collision is a ref dropped because it cannot coexist with Kept.
-type Collision struct {
-	Dropped, Kept RefName
-	Value         Value
+// Conflict is a live entry that lost and is shown as the conflict branch
+// Branch. Clash is the shown name its ref clashes with, zero if it lost
+// because pushes diverged.
+type Conflict struct {
+	Entry
+	Branch, Clash RefName
 	view          RefView
 }
 
-// Rename is a ref shown as Shown because it clashes with Kept.
-type Rename struct {
-	Name, Kept, Shown RefName
-	Value             Value
-	view              RefView
+// Collision is a conflict branch that is not shown because it clashes with Kept.
+type Collision struct {
+	Conflict
+	Kept RefName
 }
 
 // Ignored is a ref value a server could not hold, with the reason it is hidden.
@@ -51,19 +52,18 @@ type Ignored struct {
 	view   RefView
 }
 
-// View is the combined view of all logs: each ref, the conflict names of the
-// live entries not shown, the refs renamed on a name clash, the ones dropped
-// when even the renamed name clashes, and the values a server could not hold.
+// View is the combined view of all logs: each shown ref, the conflict
+// branches by name, the conflict branches not shown, and the values a server
+// could not hold.
 type View struct {
-	Refs    map[RefName]RefView
-	Names   map[RefName]Entry
-	Renamed []Rename
-	Dropped []Collision
-	Ignored []Ignored
+	Refs      map[RefName]RefView
+	Conflicts map[RefName]Conflict
+	Dropped   []Collision
+	Ignored   []Ignored
 }
 
-// Ref returns the view of a shown ref, of its renamed, dropped or original
-// name, or of a HEAD that is not shown.
+// Ref returns the view of a ref whose entries are shown under its name or as
+// conflict branches, are not shown, or are a HEAD that is not shown.
 func (v View) Ref(name RefName) RefView {
 	if rv, ok := v.Refs[name]; ok {
 		return rv
@@ -73,17 +73,32 @@ func (v View) Ref(name RefName) RefView {
 			return ig.view
 		}
 	}
-	for _, r := range v.Renamed {
-		if r.Name == name {
-			return r.view
-		}
-	}
-	for _, c := range v.Dropped {
-		if c.Dropped == name {
+	for _, c := range v.Conflicts {
+		if c.Ref == name {
 			return c.view
 		}
 	}
+	for _, d := range v.Dropped {
+		if d.Ref == name {
+			return d.view
+		}
+	}
 	return RefView{}
+}
+
+// Clash returns the shown name that ref lost to because the names clash.
+func (v View) Clash(ref RefName) (RefName, bool) {
+	for _, c := range v.Conflicts {
+		if c.Ref == ref && c.Clash != (RefName{}) {
+			return c.Clash, true
+		}
+	}
+	for _, d := range v.Dropped {
+		if d.Ref == ref && d.Clash != (RefName{}) {
+			return d.Clash, true
+		}
+	}
+	return RefName{}, false
 }
 
 // isAncestor is a.IsAncestor for values; deletes and symbolic ref targets have no ancestry.
@@ -111,11 +126,13 @@ type refResult struct {
 	rv  RefView
 }
 
+// candidate is a name to show: a ref's winner (ref), or a loser's conflict
+// branch. conflict is the entry's conflict branch, zero if invalid.
 type candidate struct {
-	name  RefName
-	entry Entry
-	rv    *RefView
-	ref   bool
+	name, conflict RefName
+	entry          Entry
+	rv             *RefView
+	ref            bool
 }
 
 // impossible reports why c is a value a server could not hold, or "".
@@ -188,13 +205,15 @@ func Combine(events []Event, a Ancestry) View {
 	var candidates []candidate
 	for i := range results {
 		res := &results[i]
-		candidates = append(candidates, candidate{res.ref, res.rv.live[0], &res.rv, true})
+		winner := res.rv.live[0]
+		conflict, _ := winner.Ref.Conflict(winner.Checkout)
+		candidates = append(candidates, candidate{res.ref, conflict, winner, &res.rv, true})
 		for _, e := range res.rv.live[1:] {
-			if e.Value == res.rv.live[0].Value || !res.ref.UnderRefs() {
+			if e.Value == winner.Value || !res.ref.UnderRefs() {
 				continue
 			}
 			if name, err := e.Ref.Conflict(e.Checkout); err == nil {
-				candidates = append(candidates, candidate{name, e, &res.rv, false})
+				candidates = append(candidates, candidate{name, name, e, &res.rv, false})
 			}
 		}
 	}
@@ -209,8 +228,9 @@ func Combine(events []Event, a Ancestry) View {
 	return v
 }
 
-// settle keeps each name unless it clashes, renames it once, and drops it if
-// the renamed name still clashes.
+// settle shows each name unless it clashes with one shown before; a ref that
+// clashes is shown as its conflict branch instead, and a conflict branch that
+// clashes is not shown.
 func settle(candidates []candidate) View {
 	slices.SortFunc(candidates, func(x, y candidate) int {
 		if c := entryOrder(x.entry, y.entry); c != 0 {
@@ -225,29 +245,27 @@ func settle(candidates []candidate) View {
 		return strings.Compare(x.name.name, y.name.name)
 	})
 
-	v := View{Refs: map[RefName]RefView{}, Names: map[RefName]Entry{}}
+	v := View{Refs: map[RefName]RefView{}, Conflicts: map[RefName]Conflict{}}
 	kept := keptNames{}
 	for _, n := range candidates {
-		parts := strings.Split(n.name.name, "/")
-		if clash, ok := kept.clash(parts); ok {
-			shown, err := renamedName(n.name, n.entry.Checkout)
-			if err == nil {
-				shownParts := strings.Split(shown.name, "/")
-				if _, ok := kept.clash(shownParts); !ok {
-					kept.add(shown, shownParts)
-					v.Names[shown] = n.entry
-					v.Renamed = append(v.Renamed, Rename{n.name, clash, shown, n.entry.Value, *n.rv})
-					continue
-				}
+		c := Conflict{Entry: n.entry, Branch: n.name, view: *n.rv}
+		k, clashes := kept.clash(c.Branch)
+		if clashes && n.ref {
+			c.Clash = k
+			if n.conflict != (RefName{}) {
+				c.Branch = n.conflict
+				k, clashes = kept.clash(c.Branch)
 			}
-			v.Dropped = append(v.Dropped, Collision{n.name, clash, n.entry.Value, *n.rv})
-			continue
 		}
-		kept.add(n.name, parts)
-		if n.ref {
-			v.Refs[n.name] = *n.rv
-		} else {
-			v.Names[n.name] = n.entry
+		switch {
+		case clashes:
+			v.Dropped = append(v.Dropped, Collision{c, k})
+		case n.ref && c.Clash == (RefName{}):
+			kept.add(c.Branch)
+			v.Refs[c.Branch] = *n.rv
+		default:
+			kept.add(c.Branch)
+			v.Conflicts[c.Branch] = c
 		}
 	}
 	if head, ok := v.Refs[Head]; ok {
@@ -273,7 +291,8 @@ type prefixInfo struct {
 type keptNames map[string]prefixInfo
 
 // add records every lower-cased prefix of a kept name.
-func (k keptNames) add(name RefName, parts []string) {
+func (k keptNames) add(name RefName) {
+	parts := strings.Split(name.name, "/")
 	for i := range parts {
 		lower := foldKey(strings.Join(parts[:i+1], "/"))
 		original := strings.Join(parts[:i+1], "/")
@@ -291,7 +310,8 @@ func (k keptNames) add(name RefName, parts []string) {
 
 // clash reports a kept name that shares a lower-cased prefix, or whose prefix
 // entry has a different original casing.
-func (k keptNames) clash(parts []string) (RefName, bool) {
+func (k keptNames) clash(name RefName) (RefName, bool) {
+	parts := strings.Split(name.name, "/")
 	for i := range parts {
 		lower := foldKey(strings.Join(parts[:i+1], "/"))
 		info, ok := k[lower]
@@ -312,8 +332,8 @@ func (k keptNames) clash(parts []string) (RefName, bool) {
 // with itself.
 func Clashes(a, b RefName) bool {
 	k := keptNames{}
-	k.add(a, strings.Split(a.name, "/"))
-	_, ok := k.clash(strings.Split(b.name, "/"))
+	k.add(a)
+	_, ok := k.clash(b)
 	return ok
 }
 
@@ -330,18 +350,6 @@ func foldKey(s string) string {
 		b.WriteRune(min)
 	}
 	return b.String()
-}
-
-// renamedName appends id to the first component after refs/<namespace>/.
-func renamedName(name RefName, id string) (RefName, error) {
-	parts := strings.Split(name.name, "/")
-	switch {
-	case len(parts) >= 3:
-		parts[2] += "-" + id
-	case len(parts) == 2:
-		parts[1] += "-" + id
-	}
-	return ParseRef(strings.Join(parts, "/"))
 }
 
 // liveEntries returns the candidates no other candidate strictly contains,
@@ -367,31 +375,33 @@ func liveEntries(a Ancestry, cs []Entry) []Entry {
 	return live
 }
 
-// Values maps each ref and conflict name of the view to its value.
+// Values maps each shown ref and conflict branch to its value.
 func (v View) Values() map[RefName]Value {
 	m := map[RefName]Value{}
 	for ref, rv := range v.Refs {
 		m[ref] = rv.live[0].Value
 	}
-	for name, e := range v.Names {
-		m[name] = e.Value
+	for name, c := range v.Conflicts {
+		m[name] = c.Value
 	}
 	return m
 }
 
 // PushTargets maps every name a push can target to the value Git must check:
-// shown refs and conflict names, renamed originals, and dropped names.
+// the shown names, and each ref that lost to a clash, shown as a conflict
+// branch or not.
 func (v View) PushTargets() map[RefName]Value {
 	m := v.Values()
-	for _, r := range v.Renamed {
-		if _, ok := m[r.Name]; !ok {
-			m[r.Name] = r.Value
+	add := func(c Conflict) {
+		if _, ok := m[c.Ref]; !ok && c.Clash != (RefName{}) {
+			m[c.Ref] = c.Value
 		}
 	}
-	for _, c := range v.Dropped {
-		if _, ok := m[c.Dropped]; !ok {
-			m[c.Dropped] = c.Value
-		}
+	for _, c := range v.Conflicts {
+		add(c)
+	}
+	for _, d := range v.Dropped {
+		add(d.Conflict)
 	}
 	return m
 }

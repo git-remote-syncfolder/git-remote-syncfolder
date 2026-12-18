@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -260,7 +261,7 @@ func (c *cache) refresh() (*state, error) {
 			tmp = append(tmp, "refs/syncfolder/tmp/"+id)
 		}
 		if err != nil {
-			c.warn("keeping the earlier state of checkout %s: %v", id, err)
+			c.warn("keeping the earlier state of checkout %s: %v", eventlog.ShortID(id), err)
 		}
 	}
 	defer c.dropRefs(tmp)
@@ -318,7 +319,7 @@ func (c *cache) parseLogs(tips map[string]string) (map[string][]eventlog.Event, 
 	for id, tip := range tips {
 		var err error
 		if logs[id], err = c.log(id, tip); err != nil {
-			c.warn("ignoring checkout %s with an unreadable log: %v", id, err)
+			c.warn("ignoring checkout %s with an unreadable log: %v", eventlog.ShortID(id), err)
 		}
 	}
 	copied := map[string]string{}
@@ -388,7 +389,7 @@ func (c *cache) fetchLog(id string) (tip string, evs []eventlog.Event, err error
 		}
 	}
 	if tip == "" {
-		return "", nil, fmt.Errorf("checkout %s has no log", id)
+		return "", nil, fmt.Errorf("checkout %s has no log", eventlog.ShortID(id))
 	}
 	if _, err := c.Run("update-ref", "refs/syncfolder/tmp/"+id, tip); err != nil {
 		return "", nil, err
@@ -433,7 +434,7 @@ func (c *cache) acceptAll(logs map[string][]eventlog.Event, candidates []logCand
 			})
 			in := asLines(fresh) + negated(have)
 			if _, err := c.Pipe(in, "rev-list", "--objects", "--quiet", "--stdin"); err != nil {
-				c.warn("keeping the earlier state of checkout %s: objects not (yet) complete: %v", id, err)
+				c.warn("keeping the earlier state of checkout %s: objects not (yet) complete: %v", eventlog.ShortID(id), err)
 				dropped = append(dropped, id)
 			}
 		}
@@ -497,7 +498,7 @@ func (c *cache) checkSelf(self, own string) (split bool, err error) {
 			return false, err
 		}
 	}
-	c.warn("the log of checkout %s does not descend from this checkout's last push, so the checkout was copied; the next push uses a new checkout ID", c.self)
+	c.warn("the log of checkout %s does not descend from this checkout's last push, so the checkout was copied; the next push uses a new checkout ID", eventlog.ShortID(c.self))
 	return true, nil
 }
 
@@ -552,9 +553,9 @@ func (c *cache) writeView(v eventlog.View) error {
 	}
 	var diverged []eventlog.RefName
 	for _, ref := range created {
-		if e, ok := v.Names[ref]; ok {
-			if _, shown := v.Refs[e.Ref]; shown && !slices.Contains(diverged, e.Ref) {
-				diverged = append(diverged, e.Ref)
+		if c, ok := v.Conflicts[ref]; ok {
+			if _, shown := v.Refs[c.Ref]; shown && !slices.Contains(diverged, c.Ref) {
+				diverged = append(diverged, c.Ref)
 			}
 		}
 	}
@@ -613,8 +614,8 @@ func pickHead(branches []eventlog.RefName, prefer eventlog.RefName) (eventlog.Re
 	return branches[0], true
 }
 
-// diverged prints one block for a ref whose conflict names just appeared: the
-// winner and each entry that actually has a conflict name. Only sessions with a
+// diverged prints one block for a ref whose conflict branches just appeared:
+// the winner and each entry shown as a conflict branch. Only sessions with a
 // persistent cache report it, so anonymous ones (no checkout) stay silent; quiet
 // sessions skip it too.
 func (c *cache) diverged(v eventlog.View, ref eventlog.RefName) {
@@ -633,18 +634,15 @@ func (c *cache) diverged(v eventlog.View, ref eventlog.RefName) {
 			if err != nil {
 				continue
 			}
-			if _, ok := v.Names[name]; !ok {
-				continue // same value as the winner, no conflict name
+			if c, ok := v.Conflicts[name]; !ok || c.ID != e.ID {
+				continue // same value as the winner, or the name went to another entry
 			}
-			shown = Sanitize(shortRef(e.Ref.String()) + "-" + e.Checkout)
+			shown = Sanitize(shortRef(name.String()))
 			if e.Checkout == c.self {
 				yourPush = shown
 			}
 		}
-		name := e.Name
-		if name == "" {
-			name = e.Checkout
-		}
+		name := cmp.Or(e.Name, eventlog.ShortID(e.Checkout))
 		if e.Checkout == c.self {
 			name += " (this checkout)"
 		}

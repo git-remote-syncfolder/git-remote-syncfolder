@@ -18,7 +18,8 @@ occur:
 
 `git-remote-syncfolder` is a Git remote helper that does not depend on how the sync tool handles
 conflicting copies: every checkout writes only its own files, so no copy is ever made, and when
-pushes diverge, the newest keeps the branch name and the others appear as `{branch}-{checkout ID}`.
+pushes diverge, the newest keeps the branch name and the others appear as
+`sync-conflict/{short checkout ID}/{branch}`.
 It also uses a checkout's state only once the objects its branches and tags need have arrived, so no
 branch points at missing objects.
 
@@ -63,7 +64,7 @@ If the checkout has no unique syncfolder remote, name it explicitly.
 
     git-remote-syncfolder --status [{remote}]
 
-Lists the remote's refs with who pushed them and when, and why conflict and renamed names exist.
+Lists the remote's refs with who pushed them and when, and why conflict branches exist.
 It shows the state of the last fetch or push and changes nothing.
 
 #### Log
