@@ -15,10 +15,11 @@
       }";
     in
     {
-      packages = nixpkgs.lib.genAttrs systems (
-        system: {
-          default = nixpkgs.legacyPackages.${system}.callPackage ./package.nix { inherit version; };
-        }
-      );
+      packages = nixpkgs.lib.genAttrs systems (system: {
+        default = nixpkgs.legacyPackages.${system}.callPackage ./package.nix { inherit version; };
+      });
+      checks = nixpkgs.lib.genAttrs systems (system: {
+        default = self.packages.${system}.default.overrideAttrs { doCheck = true; };
+      });
     };
 }

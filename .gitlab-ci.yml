@@ -16,5 +16,5 @@ test:
   script:
     # The package's build environment has the pinned Go.
     - nix develop .# --no-update-lock-file -c go vet ./...
-    # The build runs go test ./..., e2e included, with the pinned Git.
-    - nix build .# --no-link --no-update-lock-file --print-build-logs
+    # The check builds the package and runs go test ./..., e2e included, with the pinned Git.
+    - nix flake check --no-update-lock-file --print-build-logs

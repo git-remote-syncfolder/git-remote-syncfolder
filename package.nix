@@ -23,6 +23,9 @@ buildGoModule {
   # No dependencies.
   vendorHash = null;
 
+  # Installs build without running the tests; the flake's checks output runs them.
+  doCheck = false;
+
   # Pure Go, as the design requires.
   env.CGO_ENABLED = 0;
 
