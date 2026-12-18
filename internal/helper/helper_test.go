@@ -57,7 +57,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 // dataFolder resolves root to this version's folder.
 func dataFolder(t *testing.T, root string) folder.Folder {
 	t.Helper()
-	f, err := folder.Resolve(root)
+	f, err := folder.Resolve(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestCacheResetsWhenCheckoutLogIsGone(t *testing.T) {
 			a.mustPush(branch("main"))
 			b.list()
 
-			data, err := folder.Resolve(string(f))
+			data, err := folder.Resolve(string(f), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1267,6 +1267,28 @@ func TestCombineHeadSymrefsHaveNoAncestry(t *testing.T) {
 	v := eventlog.Combine(events, git.NewAncestry(g))
 	if n := len(v.Refs[eventlog.Head].Live()); n != 2 {
 		t.Fatalf("%d live HEAD entries, want both symbolic targets", n)
+	}
+}
+
+// TestWaitingForShowsReadableSize: the download announcement shows small sizes
+// in kB and large ones in MB.
+func TestWaitingForShowsReadableSize(t *testing.T) {
+	for _, tc := range []struct {
+		files int
+		size  int64
+		want  string
+	}{
+		{2, 172, "2 online-only files (0.2 kB) in /x;"},
+		{3, 1500, "3 online-only files (1.5 kB) in /x;"},
+		{1, 20006434, "1 online-only file (20.0 MB) in /x;"},
+		{2, 999999, "2 online-only files (1.0 MB) in /x;"},
+		{0, 0, "download online-only folders in /x;"},
+	} {
+		var b strings.Builder
+		waitingFor(&b, "/x")(tc.files, tc.size)
+		if !strings.Contains(b.String(), tc.want) {
+			t.Errorf("waitingFor(%d, %d) = %q, want %q", tc.files, tc.size, b.String(), tc.want)
+		}
 	}
 }
 

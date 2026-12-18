@@ -78,7 +78,7 @@ func TestResolve(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			f, err := Resolve(root)
+			f, err := Resolve(root, nil)
 			format := f.Format()
 			if tc.wantErr == "" {
 				if err != nil {
@@ -290,7 +290,7 @@ func TestResolveFileRoot(t *testing.T) {
 	if err := os.WriteFile(root, nil, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Resolve(root); err == nil || !strings.Contains(err.Error(), "is not a git-remote-syncfolder folder") {
+	if _, err := Resolve(root, nil); err == nil || !strings.Contains(err.Error(), "is not a git-remote-syncfolder folder") {
 		t.Fatalf("Resolve(file) = %v, want the friendly error", err)
 	}
 }

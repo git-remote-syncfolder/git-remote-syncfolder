@@ -100,6 +100,26 @@ func orStderr(w io.Writer) io.Writer {
 	return w
 }
 
+// waitingFor announces on w, or on stderr if w is nil, that Resolve waits for
+// the sync tool to download online-only files under root.
+func waitingFor(w io.Writer, root string) func(files int, size int64) {
+	return func(files int, size int64) {
+		what := "online-only folders"
+		if files > 0 {
+			noun, amount := "files", fmt.Sprintf("%.1f MB", float64(size)/1e6)
+			if files == 1 {
+				noun = "file"
+			}
+			if size < 999_950 {
+				amount = fmt.Sprintf("%.1f kB", float64(size)/1e3)
+			}
+			what = fmt.Sprintf("%d online-only %s (%s)", files, noun, amount)
+		}
+		warnTo(w, "waiting for the sync tool to download %s in %s; if you are offline, press Ctrl-C; making the folder available offline avoids this wait",
+			what, root)
+	}
+}
+
 // warn prints a warning of the session.
 func (h *helper) warn(format string, a ...any) { warnTo(h.stderr, format, a...) }
 
@@ -110,7 +130,7 @@ func newHelper(work git.Repo, stderr io.Writer, remote, url string) (*helper, er
 	if err != nil {
 		return nil, err
 	}
-	f, err := folder.Resolve(path)
+	f, err := folder.Resolve(path, waitingFor(stderr, path))
 	if err != nil {
 		return nil, err
 	}

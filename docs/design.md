@@ -93,6 +93,21 @@ and a push excludes only values the store has.
 A fetch warns of these missing values, which it may need, and names both repairs:
 push from a checkout that has them, or restore their packs from the sync tool's version history.
 
+## Online-only files
+
+A sync tool may keep files online-only: listed, but downloaded only when read.
+Offline, the read waits (Dropbox) or fails after a few seconds (iCloud Drive).
+On macOS, File Provider sync tools such as Dropbox and iCloud Drive mark them, and checking the mark downloads nothing.
+Directories can be online-only too, and listing one downloads it.
+So each command first downloads the online-only directories on the way to the folder, top down,
+then the version folder's online-only files and directories by reading or listing them.
+It says so once, before the first download, with how many files and how large, as far as known:
+files in online-only directories are not counted.
+It downloads each at most once per run.
+If one stays online-only, as offline or before another machine has finished uploading it,
+the command stops and names it: Git fails on a pack it cannot read, so nothing else may run.
+Online-only files without the mark, as in Dropbox's older macOS mode, read as empty and count as not synced yet.
+
 ## Combining packs
 
 A push writes one pack; after each push, a checkout combines the store's packs to keep their number small.

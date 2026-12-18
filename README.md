@@ -103,6 +103,8 @@ packs.
 
 ## Differences from a regular Git remote
 
+### Conflicting ref names
+
 - Diverged pushes to a branch or tag are all kept: the newest, by the pushing machine's clock, keeps
   the name; each other one with a different value becomes `sync-conflict/{short checkout ID}/{name}`.
 - A push whose name clashes with an existing one, like `feature/x` with `feature`, is rejected, as on a
@@ -112,6 +114,15 @@ packs.
 - A fetch or push reports conflict refs, and `--status` lists them all. To keep a conflict ref's change,
   get it where you want it, usually by merging, then delete the conflict ref.
 - A ref whose name has a `sync-conflict` part (case-insensitive) can only be deleted.
+
+### Online-only files (placeholders)
+
+Keep the folder available offline if the sync tool can make files or folders online-only (listed by
+the sync tool, but downloaded only when read). Otherwise, on macOS, each command first downloads them
+and says so. If the sync tool cannot download them, as offline, the command waits until you press
+Ctrl-C (Dropbox) or stops with a message (iCloud Drive). In Dropbox's older macOS mode, where
+`~/Dropbox` is not in `~/Library/CloudStorage`, online-only files look empty and count as not synced
+yet.
 
 ### One-day wait before deleting redundant packs
 

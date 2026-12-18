@@ -80,9 +80,65 @@ var versionEntry = regexp.MustCompile(`^v([0-9]+)-`)
 // versionName returns this version's folder name for format.
 func versionName(format string) string { return "v1-" + format }
 
-// Resolve returns this version's folder under root. A missing root returns the
-// zero Folder.
-func Resolve(root string) (Folder, error) {
+// Resolve returns this version's folder under root, with its online-only files
+// and the online-only directories on the way to it downloaded; before the first
+// download, it calls waiting, if not nil, once. It fails if one stays
+// online-only. A missing root returns the zero Folder.
+func Resolve(root string, waiting func(files int, size int64)) (Folder, error) {
+	once := func(int, int64) {}
+	if waiting != nil {
+		announced := false
+		once = func(files int, size int64) {
+			if !announced {
+				announced = true
+				waiting(files, size)
+			}
+		}
+	}
+	stuck, err := downloadPath(root, once)
+	if err != nil {
+		return "", err
+	}
+	var f Folder
+	if len(stuck) == 0 {
+		if f, err = find(root); err != nil || f == "" {
+			return f, err
+		}
+		if stuck, err = f.download(once); err != nil {
+			return "", err
+		}
+	}
+	if len(stuck) > 0 {
+		return "", cannotDownload(root, stuck)
+	}
+	return f, nil
+}
+
+// cannotDownload reports the online-only files under root that the sync tool
+// could not deliver: Git fails on a pack it cannot read, so nothing may run.
+func cannotDownload(root string, stuck []string) error {
+	noun := "folder"
+	for _, path := range stuck {
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			noun = "file"
+			break
+		}
+	}
+	if len(stuck) > 1 {
+		noun += "s"
+	}
+	example, err := filepath.Rel(root, stuck[0])
+	if err != nil || example == "." || !filepath.IsLocal(example) {
+		example = stuck[0]
+	}
+	return fmt.Errorf("cannot download %d online-only %s (listed by the sync tool, but not on this Mac) in %s, e.g. %s; "+
+		"this Mac may be offline, or another machine may not have finished uploading; "+
+		"try again later, or make the folder available offline", len(stuck), noun, root, example)
+}
+
+// find returns this version's folder under root, or the zero Folder if root is
+// missing.
+func find(root string) (Folder, error) {
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
@@ -142,10 +198,11 @@ func (f Folder) Format() string {
 	return ""
 }
 
-// Create sets up root for format if needed, then returns its version folder. The
-// version folder comes before README.txt, so an interrupted create still works.
+// Create sets up root for format if needed, then returns its version folder;
+// unlike Resolve, it downloads nothing. The version folder comes before
+// README.txt, so an interrupted create still works.
 func Create(root, format string) (Folder, error) {
-	f, err := Resolve(root)
+	f, err := find(root)
 	if err != nil {
 		return "", err
 	}

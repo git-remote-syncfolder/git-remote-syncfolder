@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
@@ -21,6 +22,10 @@ func Log(args []string) error {
 		return err
 	}
 	if err := r.requireCache(); err != nil {
+		return err
+	}
+	// The cache borrows objects from the folder's store.
+	if _, _, err := r.resolve(); err != nil {
 		return err
 	}
 	cmd := git.Working.Command(append([]string{"--git-dir=" + r.cache, "log", "--glob=" + logsPrefix + "*"}, args...)...)
@@ -54,9 +59,21 @@ func findRemote(args []string) (cachedRemote, []string, error) {
 	return r, args, nil
 }
 
-// requireCache reports a cache that holds no log yet, which a fetch fills.
+// resolve returns the remote's folder path and version folder, with its
+// online-only files downloaded.
+func (r cachedRemote) resolve() (string, folder.Folder, error) {
+	path, err := folderPath(r.base, strings.TrimPrefix(r.url, "syncfolder::"))
+	if err != nil {
+		return "", "", err
+	}
+	f, err := folder.Resolve(path, waitingFor(nil, path))
+	return path, f, err
+}
+
+// requireCache reports a cache that holds no log yet, which a fetch fills; it
+// reads only refs, so it never waits for an online-only file.
 func (r cachedRemote) requireCache() error {
-	if out, err := git.Bare(r.cache).Run("for-each-ref", "--count=1", logsPrefix); err != nil || out == "" {
+	if out, err := git.Bare(r.cache).Run("for-each-ref", "--count=1", "--format=%(refname)", logsPrefix); err != nil || out == "" {
 		return fmt.Errorf("no push log of remote %q cached yet; run git fetch %s first", r.name, r.name)
 	}
 	return nil

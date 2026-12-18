@@ -27,11 +27,7 @@ func Status(args []string) error {
 	if err != nil {
 		return err
 	}
-	path, err := folderPath(r.base, strings.TrimPrefix(r.url, "syncfolder::"))
-	if err != nil {
-		return err
-	}
-	f, err := folder.Resolve(path)
+	path, f, err := r.resolve()
 	if err != nil {
 		return err
 	}
