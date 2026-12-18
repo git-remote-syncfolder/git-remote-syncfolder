@@ -121,7 +121,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	seed := ""
 	if h.st.split {
 		// A copy re-pushes the changes it lost under a new ID; like concurrent
-		// pushes, their clashes become conflict branches.
+		// pushes, their clashes become conflict refs.
 		lost, err := h.c.log(h.self, "refs/syncfolder/self", "^"+logsPrefix+h.self)
 		if err != nil {
 			return err
@@ -150,7 +150,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	pending.ID = "pending"
 	post := eventlog.Combine(append(slices.Clip(h.st.events), pending), anc)
 	// A delete change frees its ref only if nothing of it stays live; deleting
-	// deleting a conflict branch is recorded as a delete change on its original
+	// deleting a conflict ref is recorded as a delete change on its original
 	// ref too.
 	for _, ch := range ev.Changes {
 		if ch.Value.IsDelete() && len(post.Ref(ch.Ref).Live()) == 0 {
@@ -206,7 +206,7 @@ func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ance
 			statuses[i] = s.dst + " has a sync-conflict part and accepts only deletes"
 			continue
 		}
-		// Only deletes get here for a conflict branch.
+		// Only deletes get here for a conflict ref.
 		if c, ok := v.Conflicts[dst]; ok {
 			ch := change(changes, c.Ref)
 			ch.Replaces = append(ch.Replaces, c.ID)

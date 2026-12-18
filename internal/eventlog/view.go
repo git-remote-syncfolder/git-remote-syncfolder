@@ -30,16 +30,16 @@ type RefView struct{ candidates, live []Entry }
 // Live returns the live entries, winner first.
 func (rv RefView) Live() []Entry { return rv.live }
 
-// Conflict is a live entry that lost and is shown as the conflict branch
-// Branch. Clash is the shown name its ref clashes with, zero if it lost
+// Conflict is a live entry that lost and is shown as the conflict ref
+// ConflictRef. Clash is the shown name its ref clashes with, zero if it lost
 // because pushes diverged.
 type Conflict struct {
 	Entry
-	Branch, Clash RefName
-	view          RefView
+	ConflictRef, Clash RefName
+	view               RefView
 }
 
-// Collision is a conflict branch that is not shown because it clashes with Kept.
+// Collision is a conflict ref that is not shown because it clashes with Kept.
 type Collision struct {
 	Conflict
 	Kept RefName
@@ -53,7 +53,7 @@ type Ignored struct {
 }
 
 // View is the combined view of all logs: each shown ref, the conflict
-// branches by name, the conflict branches not shown, and the values a server
+// refs by name, the conflict refs not shown, and the values a server
 // could not hold.
 type View struct {
 	Refs      map[RefName]RefView
@@ -63,7 +63,7 @@ type View struct {
 }
 
 // Ref returns the view of a ref whose entries are shown under its name or as
-// conflict branches, are not shown, or are a HEAD that is not shown.
+// conflict refs, are not shown, or are a HEAD that is not shown.
 func (v View) Ref(name RefName) RefView {
 	if rv, ok := v.Refs[name]; ok {
 		return rv
@@ -127,7 +127,7 @@ type refResult struct {
 }
 
 // candidate is a name to show: a ref's winner (ref), or a loser's conflict
-// branch. conflict is the entry's conflict branch, zero if invalid.
+// ref. conflict is the entry's conflict ref, zero if invalid.
 type candidate struct {
 	name, conflict RefName
 	entry          Entry
@@ -229,7 +229,7 @@ func Combine(events []Event, a Ancestry) View {
 }
 
 // settle shows each name unless it clashes with one shown before; a ref that
-// clashes is shown as its conflict branch instead, and a conflict branch that
+// clashes is shown as its conflict ref instead, and a conflict ref that
 // clashes is not shown.
 func settle(candidates []candidate) View {
 	slices.SortFunc(candidates, func(x, y candidate) int {
@@ -248,24 +248,24 @@ func settle(candidates []candidate) View {
 	v := View{Refs: map[RefName]RefView{}, Conflicts: map[RefName]Conflict{}}
 	kept := keptNames{}
 	for _, n := range candidates {
-		c := Conflict{Entry: n.entry, Branch: n.name, view: *n.rv}
-		k, clashes := kept.clash(c.Branch)
+		c := Conflict{Entry: n.entry, ConflictRef: n.name, view: *n.rv}
+		k, clashes := kept.clash(c.ConflictRef)
 		if clashes && n.ref {
 			c.Clash = k
 			if n.conflict != (RefName{}) {
-				c.Branch = n.conflict
-				k, clashes = kept.clash(c.Branch)
+				c.ConflictRef = n.conflict
+				k, clashes = kept.clash(c.ConflictRef)
 			}
 		}
 		switch {
 		case clashes:
 			v.Dropped = append(v.Dropped, Collision{c, k})
 		case n.ref && c.Clash == (RefName{}):
-			kept.add(c.Branch)
-			v.Refs[c.Branch] = *n.rv
+			kept.add(c.ConflictRef)
+			v.Refs[c.ConflictRef] = *n.rv
 		default:
-			kept.add(c.Branch)
-			v.Conflicts[c.Branch] = c
+			kept.add(c.ConflictRef)
+			v.Conflicts[c.ConflictRef] = c
 		}
 	}
 	if head, ok := v.Refs[Head]; ok {
@@ -375,7 +375,7 @@ func liveEntries(a Ancestry, cs []Entry) []Entry {
 	return live
 }
 
-// Values maps each shown ref and conflict branch to its value.
+// Values maps each shown ref and conflict ref to its value.
 func (v View) Values() map[RefName]Value {
 	m := map[RefName]Value{}
 	for ref, rv := range v.Refs {
@@ -389,7 +389,7 @@ func (v View) Values() map[RefName]Value {
 
 // PushTargets maps every name a push can target to the value Git must check:
 // the shown names, and each ref that lost to a clash, shown as a conflict
-// branch or not.
+// ref or not.
 func (v View) PushTargets() map[RefName]Value {
 	m := v.Values()
 	add := func(c Conflict) {

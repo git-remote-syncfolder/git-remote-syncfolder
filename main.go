@@ -13,8 +13,9 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/version"
 )
 
-// minGitMajor and minGitMinor are the oldest Git with GIT_CONFIG_GLOBAL.
-const minGitMajor, minGitMinor = 2, 32
+// minGitMajor and minGitMinor are the oldest Git whose rev-list --missing
+// passes missing commits, which repair and --gc need.
+const minGitMajor, minGitMinor = 2, 43
 
 func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "-v" || os.Args[1] == "--version") {

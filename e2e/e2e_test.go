@@ -487,7 +487,7 @@ func assertLayout(t *testing.T, folder, id string, format objFormat) {
 	}
 }
 
-// isConflictRef reports whether any path part of ref is sync-conflict, in any case.
+// isConflictRef reports whether any path part of ref is sync-conflict, ignoring case.
 func isConflictRef(ref string) bool {
 	for _, p := range strings.Split(ref, "/") {
 		if strings.EqualFold(p, "sync-conflict") {
@@ -501,12 +501,12 @@ func assertNoConflict(t *testing.T, refs map[string]string) {
 	t.Helper()
 	for r := range refs {
 		if isConflictRef(r) {
-			t.Fatalf("unexpected conflict branch %s", r)
+			t.Fatalf("unexpected conflict ref %s", r)
 		}
 	}
 }
 
-// mainFamily keeps only the main branch and its conflict branches.
+// mainFamily keeps only the main branch and its conflict refs.
 func mainFamily(refs map[string]string) map[string]string {
 	m := map[string]string{}
 	for r, v := range refs {
@@ -673,7 +673,7 @@ func testConcurrentPushConflict(t *testing.T, w *world, format objFormat) {
 	winner, loser, winnerCommit, loserCommit, loserID := conflictParts(w, a, b, y, z)
 
 	// Both checkouts agree: the newest push is main, the loser's commit is a
-	// conflict branch named after its checkout's short ID.
+	// conflict ref named after its checkout's short ID.
 	conflict := conflictBranch("main", loserID)
 	if got := w.revParse(a.work, "origin/main"); got != winnerCommit {
 		t.Fatalf("a origin/main = %s, want winner %s", got, winnerCommit)
@@ -711,7 +711,7 @@ func testConcurrentPushConflict(t *testing.T, w *world, format objFormat) {
 	w.git(b.work, "merge-base", "--is-ancestor", z, "origin/main")
 	assertNoConflict(t, w.lsRemote("", "syncfolder::"+b.folder))
 	if out := w.git(b.work, "branch", "-r"); strings.Contains(out, "origin/"+conflictBranch("main", idA)) || strings.Contains(out, "origin/"+conflictBranch("main", idB)) {
-		t.Fatalf("stale conflict branch not pruned: %s", out)
+		t.Fatalf("stale conflict ref not pruned: %s", out)
 	}
 }
 
@@ -775,7 +775,7 @@ func testConflictMessage(t *testing.T, w *world, format objFormat) {
 	if !strings.Contains(stderrWinner, "(this checkout)") || strings.Contains(stderrWinner, "your push") {
 		t.Errorf("winner stderr:\n%s", stderrWinner)
 	}
-	// The loser is told its push ended up as the conflict branch.
+	// The loser is told its push ended up as the conflict ref.
 	if !strings.Contains(stderrLoser, "(this checkout)") ||
 		!strings.Contains(stderrLoser, "your push of main is now "+conflict) {
 		t.Errorf("loser stderr:\n%s", stderrLoser)
@@ -828,7 +828,7 @@ func TestConflictMessageQuiet(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("no conflict branch recorded: %v", refs)
+	t.Fatalf("no conflict ref recorded: %v", refs)
 }
 
 // TestAnonymousSessionNoConflictBlock: a session without a persistent cache
@@ -856,13 +856,13 @@ func TestAnonymousSessionNoConflictBlock(t *testing.T) {
 			t.Fatalf("ls-remote %d printed a conflict block:\n%s", i, stderr)
 		}
 		if !regexp.MustCompile(`refs/heads/sync-conflict/[0-9a-f]{8}/main`).MatchString(stdout) {
-			t.Fatalf("ls-remote %d: no conflict branch:\n%s", i, stdout)
+			t.Fatalf("ls-remote %d: no conflict ref:\n%s", i, stdout)
 		}
 	}
 }
 
 // TestConflictMessageTwoRefs: two refs diverged at once are each reported once
-// in every checkout, with the conflict branches and only the losing pushes.
+// in every checkout, with the conflict refs and only the losing pushes.
 func TestConflictMessageTwoRefs(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -935,7 +935,7 @@ func TestConflictMessageTwoRefs(t *testing.T) {
 	if strings.Contains(outC, "(this checkout)") {
 		t.Errorf("clone marked an entry as its own:\n%s", outC)
 	}
-	// Only the loser of each ref is told which conflict branch holds its push.
+	// Only the loser of each ref is told which conflict ref holds its push.
 	byMachine := map[*machine]string{a: outA, b: outB}
 	for _, tc := range []struct {
 		ref    string
@@ -981,7 +981,7 @@ func TestLoserRebaseConverges(t *testing.T) {
 
 	// The loser rebases its commit onto the winner and pushes; the rebased
 	// commit contains the winner but not its own old commit, which must not
-	// linger as a conflict branch.
+	// linger as a conflict ref.
 	w.git(loser.work, "rebase", "origin/main")
 	rebased := w.revParse(loser.work, "HEAD")
 	w.git(loser.work, "push", "origin", "main")
@@ -1012,7 +1012,7 @@ func TestLoserForcePushDropsOwnEntry(t *testing.T) {
 	winner, loser, _, _, loserID := conflictParts(w, a, b, y, z)
 
 	// The loser force-pushes a commit containing neither value; its own old
-	// entry must not linger as a conflict branch.
+	// entry must not linger as a conflict ref.
 	w.git(loser.work, "reset", "--hard", x)
 	w.commit(loser, "w")
 	w.git(loser.work, "push", "origin", "main", "--force")
@@ -1040,7 +1040,7 @@ func TestConflictDeterminism(t *testing.T) {
 	w.syncBoth(a.folder, b.folder)
 
 	// Two fresh machines with no own entry must agree on main and on the
-	// conflict branch set, and both commits must be present regardless of
+	// conflict ref set, and both commits must be present regardless of
 	// which entry is named main.
 	c, d := w.machine("c"), w.machine("d")
 	w.sync(a.folder, c.folder)
@@ -1049,7 +1049,7 @@ func TestConflictDeterminism(t *testing.T) {
 	fc := mainFamily(w.lsRemote("", "syncfolder::"+c.folder))
 	fd := mainFamily(w.lsRemote("", "syncfolder::"+d.folder))
 	if len(fc) != 2 {
-		t.Fatalf("want main plus one conflict branch, got %v", fc)
+		t.Fatalf("want main plus one conflict ref, got %v", fc)
 	}
 	for r, v := range fc {
 		if fd[r] != v {
@@ -1068,7 +1068,7 @@ func TestConflictDeterminism(t *testing.T) {
 	}
 }
 
-func TestDeleteConflictBranch(t *testing.T) {
+func TestDeleteConflictRef(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
@@ -1081,7 +1081,7 @@ func TestDeleteConflictBranch(t *testing.T) {
 	z := w.pushCommit(b, "z")
 	winner, loser, winnerCommit, _, loserID := conflictParts(w, a, b, y, z)
 
-	// The loser deletes its own conflict branch, converging on the winner.
+	// The loser deletes its own conflict ref, converging on the winner.
 	w.git(loser.work, "push", "origin", ":"+conflictBranch("main", loserID))
 	w.sync(loser.folder, winner.folder)
 
@@ -1109,12 +1109,12 @@ func TestPushToConflictRejected(t *testing.T) {
 	conflict := conflictRef("main", loserID)
 	// Forced, so Git passes it to the helper even if h is no fast-forward.
 	if out, err := w.run(a.work, "git", "push", "origin", "+"+h+":"+conflict); err == nil {
-		t.Fatalf("push to conflict branch succeeded: %s", out)
+		t.Fatalf("push to conflict ref succeeded: %s", out)
 	} else if !strings.Contains(out, conflict+" has a sync-conflict part and accepts only deletes") {
-		t.Fatalf("push to conflict branch was not rejected: %s", out)
+		t.Fatalf("push to conflict ref was not rejected: %s", out)
 	}
 	if got := w.lsRemote(a.work, "origin")[conflict]; got != loserCommit {
-		t.Fatalf("conflict branch = %s, want %s", got, loserCommit)
+		t.Fatalf("conflict ref = %s, want %s", got, loserCommit)
 	}
 }
 
@@ -1452,7 +1452,7 @@ func TestCopiedCheckoutTakesNewIDBeforeWriting(t *testing.T) {
 	}
 	for r := range refs {
 		if isConflictRef(r) {
-			t.Fatalf("unexpected conflict branch %s: %v", r, refs)
+			t.Fatalf("unexpected conflict ref %s: %v", r, refs)
 		}
 	}
 	if _, _, err := w.gitSplit(a.work, "merge-base", "--is-ancestor", z, "origin/main"); err != nil {
@@ -1498,7 +1498,7 @@ func TestMovedCheckoutTakesNewID(t *testing.T) {
 	}
 	for r := range refs {
 		if isConflictRef(r) {
-			t.Fatalf("unexpected conflict branch %s: %v", r, refs)
+			t.Fatalf("unexpected conflict ref %s: %v", r, refs)
 		}
 	}
 	original := dataPath(t, a.folder, id+".git")
@@ -1539,7 +1539,7 @@ func TestOldCheckoutIDKeepsWorking(t *testing.T) {
 	}
 	for r := range refs {
 		if isConflictRef(r) {
-			t.Fatalf("unexpected conflict branch %s: %v", r, refs)
+			t.Fatalf("unexpected conflict ref %s: %v", r, refs)
 		}
 	}
 	mustExist(t, dataPath(t, a.folder, old+".git"))
@@ -2063,7 +2063,7 @@ func TestInvalidEventKeepsEarlierState(t *testing.T) {
 	}
 }
 
-// TestRefCollisionsDoNotBrickCache: clashing refs become conflict branches, and
+// TestRefCollisionsDoNotBrickCache: clashing refs become conflict refs, and
 // later fetches keep working.
 func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 	t.Parallel()
@@ -2091,9 +2091,9 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fetch: %v\n%s", err, stderr)
 		}
-		// Fetch warns with the sentence --status shows below the conflict branch.
-		if !regexp.MustCompile(`(?m)^git-remote-syncfolder: (sync-conflict/[0-9a-f]{8}/feature/x: conflict branch of feature/x, which clashes with feature|sync-conflict/[0-9a-f]{8}/feature: conflict branch of feature, which clashes with feature/x)$`).MatchString(stderr) ||
-			!regexp.MustCompile(`(?m)^git-remote-syncfolder: (sync-conflict/[0-9a-f]{8}/Topic: conflict branch of Topic, which clashes with topic|sync-conflict/[0-9a-f]{8}/topic: conflict branch of topic, which clashes with Topic)$`).MatchString(stderr) {
+		// Fetch warns with the sentence --status shows below the conflict ref.
+		if !regexp.MustCompile(`(?m)^git-remote-syncfolder: (sync-conflict/[0-9a-f]{8}/feature/x: conflict ref of feature/x, which clashes with feature|sync-conflict/[0-9a-f]{8}/feature: conflict ref of feature, which clashes with feature/x)$`).MatchString(stderr) ||
+			!regexp.MustCompile(`(?m)^git-remote-syncfolder: (sync-conflict/[0-9a-f]{8}/Topic: conflict ref of Topic, which clashes with topic|sync-conflict/[0-9a-f]{8}/topic: conflict ref of topic, which clashes with Topic)$`).MatchString(stderr) {
 			t.Errorf("clash warnings missing:\n%s", stderr)
 		}
 	}
@@ -2114,7 +2114,7 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 		}
 	}
 	if winner == "" || conflictCase == "" {
-		t.Fatalf("case variant is not a conflict branch: %v", refs)
+		t.Fatalf("case variant is not a conflict ref: %v", refs)
 	}
 	loser := "refs/heads/topic"
 	if winner == loser {
@@ -2131,16 +2131,16 @@ func TestRefCollisionsDoNotBrickCache(t *testing.T) {
 	w.git(a.work, "fetch", "origin")
 	refs = w.lsRemote("", "syncfolder::"+a.folder)
 	if _, ok := refs[conflictCase]; ok {
-		t.Fatalf("conflict branch survived delete: %v", refs)
+		t.Fatalf("conflict ref survived delete: %v", refs)
 	}
 	if _, ok := refs[winner]; !ok {
-		t.Fatalf("deleting the conflict branch removed the winner: %v", refs)
+		t.Fatalf("deleting the conflict ref removed the winner: %v", refs)
 	}
 }
 
-// TestConflictBranchDFDoesNotBrickCache: a conflict branch that would collide
+// TestConflictRefDFDoesNotBrickCache: a conflict ref that would collide
 // D/F with a real ref in a log is not shown, so repeated fetches keep working.
-func TestConflictBranchDFDoesNotBrickCache(t *testing.T) {
+func TestConflictRefDFDoesNotBrickCache(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a, b, c := w.machine("a"), w.machine("b"), w.machine("c")
@@ -2155,7 +2155,7 @@ func TestConflictBranchDFDoesNotBrickCache(t *testing.T) {
 	z := w.pushCommit(b, "z")
 	_, _, _, _, loserID := conflictParts(w, a, b, y, z)
 
-	// c has not seen the conflict branch yet, but the push rule still rejects it.
+	// c has not seen the conflict ref yet, but the push rule still rejects it.
 	time.Sleep(1100 * time.Millisecond)
 	real := conflictRef("main", loserID) + "/x"
 	if out, err := w.run(c.work, "git", "push", "origin", x+":"+real); err == nil ||
@@ -2174,7 +2174,7 @@ func TestConflictBranchDFDoesNotBrickCache(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fetch: %v\n%s", err, stderr)
 		}
-		if want := "not shown: " + conflict + ": conflict branch of main, clashes with " + strings.TrimPrefix(real, "refs/heads/"); !strings.Contains(stderr, want) {
+		if want := "not shown: " + conflict + ": conflict ref of main, clashes with " + strings.TrimPrefix(real, "refs/heads/"); !strings.Contains(stderr, want) {
 			t.Errorf("warning missing %q:\n%s", want, stderr)
 		}
 	}
@@ -2183,12 +2183,12 @@ func TestConflictBranchDFDoesNotBrickCache(t *testing.T) {
 		t.Fatalf("ref %s from the log not fetchable: %v", real, refs)
 	}
 	if _, ok := refs[conflictRef("main", loserID)]; ok {
-		t.Fatalf("conflict branch %s that clashes is shown: %v", conflict, refs)
+		t.Fatalf("conflict ref %s that clashes is shown: %v", conflict, refs)
 	}
 }
 
 // TestStatus: --status shows the refs of the last fetch, who pushed them and
-// why conflict branches exist, finds the remote like --log, and changes nothing.
+// why conflict refs exist, finds the remote like --log, and changes nothing.
 func TestStatus(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -2223,7 +2223,7 @@ func TestStatus(t *testing.T) {
 			regexp.MustCompile(`(?m)^main +` + winnerCommit[:7] + ` `),
 			regexp.MustCompile(`(?m)^    diverged: this push wins over ` + conflict + `$`),
 			regexp.MustCompile(`(?m)^` + conflict + ` +` + loserCommit[:7] + ` `),
-			regexp.MustCompile(`(?m)^    conflict branch of main, which diverged$`),
+			regexp.MustCompile(`(?m)^    conflict ref of main, which diverged$`),
 		} {
 			if !want.MatchString(out) {
 				t.Errorf("%v: missing %s:\n%s", args, want, out)

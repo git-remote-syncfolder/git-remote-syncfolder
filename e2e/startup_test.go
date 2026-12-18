@@ -8,15 +8,15 @@ import (
 	"testing"
 )
 
-// TestStartupRequiresGit232: an old Git aborts before any session work.
-func TestStartupRequiresGit232(t *testing.T) {
+// TestStartupRequiresGit243: an old Git aborts before any session work.
+func TestStartupRequiresGit243(t *testing.T) {
 	t.Parallel()
 	bin, err := exec.LookPath("git-remote-syncfolder")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\necho 'git version 2.30.1'\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\necho 'git version 2.42.0'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	env := append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -27,7 +27,7 @@ func TestStartupRequiresGit232(t *testing.T) {
 	if err == nil {
 		t.Fatalf("old Git did not abort: %s", out)
 	}
-	if !strings.Contains(string(out), "needs Git 2.32 or newer; found 2.30.1") {
+	if !strings.Contains(string(out), "needs Git 2.43 or newer; found 2.42.0") {
 		t.Fatalf("old Git error = %q", out)
 	}
 

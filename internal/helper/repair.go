@@ -34,7 +34,7 @@ func (h *helper) repair() error {
 		return err
 	}
 	// The working repo's objects bridge the gaps; the pack gets only what the
-	// store lacks. Objects neither has are skipped (Git 2.43 or newer).
+	// store lacks. Objects neither has are skipped.
 	g := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES="+objects, "GIT_NO_LAZY_FETCH=1")
 	have, err := present(g, values)
 	if err != nil {

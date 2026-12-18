@@ -614,8 +614,8 @@ func pickHead(branches []eventlog.RefName, prefer eventlog.RefName) (eventlog.Re
 	return branches[0], true
 }
 
-// diverged prints one block for a ref whose conflict branches just appeared:
-// the winner and each entry shown as a conflict branch. Only sessions with a
+// diverged prints one block for a ref whose conflict refs just appeared:
+// the winner and each entry shown as a conflict ref. Only sessions with a
 // persistent cache report it, so anonymous ones (no checkout) stay silent; quiet
 // sessions skip it too.
 func (c *cache) diverged(v eventlog.View, ref eventlog.RefName) {

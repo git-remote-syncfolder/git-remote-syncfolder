@@ -20,9 +20,6 @@ const gcUsage = "usage: git-remote-syncfolder --gc [--expire=<time>] [--confirm-
 
 // GC deletes objects no accepted entry needs any more from a remote's folder.
 func GC(args []string) error {
-	if !git.AtLeast(2, 43) {
-		return errors.New("--gc needs Git 2.43 or newer")
-	}
 	expire := "2.weeks.ago"
 	confirm := false
 	var rest []string

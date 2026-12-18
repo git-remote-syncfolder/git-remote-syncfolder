@@ -241,7 +241,7 @@ func TestIncompleteOnlyNeededRefs(t *testing.T) {
 	ch := func(ref, value string) []eventlog.Change {
 		return []eventlog.Change{{Ref: testRef(t, ref), Value: testValue(t, value)}}
 	}
-	// b/b clashes with b and its conflict branch clashes too, so it is dropped.
+	// b/b clashes with b and its conflict ref clashes too, so it is dropped.
 	st := &state{view: eventlog.Combine([]eventlog.Event{
 		{ID: "e1", Checkout: idA, Date: 100, Changes: ch("refs/heads/b/b", c1)},
 		{ID: "e2", Checkout: idB, Date: 200, Changes: ch("refs/heads/b", c2)},

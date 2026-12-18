@@ -45,9 +45,8 @@ Paths in this document are inside `v1-{format}/`.
 - A checkout ID is 32 hex characters: a hash of a random seed, the machine and the checkout's Git directory.
   The seed is stored in the local `remote.{name}.syncfolderid` config.
   The machine is its machine ID, or else its hostname; the machine ID is never stored or shown.
-  Conflict branch names and the helper's messages show only its first eight characters.
-- Objects go into new pack files.
-  A pack's name is its content hash, so packs never conflict.
+  Names of conflict refs (branches, tags, ...) and the helper's messages show only its first eight characters.
+- Objects go into new pack files, each named by its content hash, so packs never conflict.
 - Each checkout repo uses the shared objects via `alternates`.
 - A push writes its pack in `{checkout ID}.git/syncfolder/` first, then moves it to `objects/pack/`.
   So the store never holds a partial pack.
@@ -55,18 +54,14 @@ Paths in this document are inside `v1-{format}/`.
 ## Push records
 
 - A checkout repo holds a log: the ref `refs/syncfolder/log`.
-- Each push adds one commit to it.
+- Each push adds one commit to it, so a push arrives completely or not at all.
 - The commit lists the pushed refs and their new values.
   Each pushed value of a ref is an entry; a later push can replace it (see Replacing).
-- It also records the push date and the checkout's readable name
-  (`{hostname}:{path}`).
+- It also records the push date and the checkout's readable name (`{hostname}:{path}`).
 - The plain branches in a checkout repo are only a snapshot for recovery.
   The helper does not read them.
 - After each push, the checkout repacks its repo geometrically (`git repack --geometric=2`),
   so its file count stays bounded.
-
-A push is one commit on the log ref.
-So it arrives completely or not at all.
 
 ## Partial sync
 
@@ -91,8 +86,7 @@ Since a log is accepted only with these objects, a missing object was deleted, n
 At worst, another pack holding it is still syncing; restoring it then only adds a duplicate.
 So each push, even a dry run, first checks the values of accepted entries that no push replaced.
 In one commit walk, it also checks the commits below them.
-It puts what its local repo has of the missing objects back as a new pack
-(with Git before 2.43, only if it has every missing commit).
+It puts what its local repo has of the missing objects back as a new pack.
 Objects no checkout has can only come back from the sync tool's version history.
 Until then they block only what needs them: a new log is checked only for its new values,
 and a push excludes only values the store has.
@@ -101,8 +95,7 @@ push from a checkout that has them, or restore their packs from the sync tool's 
 
 ## Combining packs
 
-A push writes one pack.
-After each push, a checkout combines the store's packs to keep their number small.
+A push writes one pack; after each push, a checkout combines the store's packs to keep their number small.
 `--gc` combines them too, but also drops garbage (see Garbage collection); a push drops none.
 
 - Packs rank by generation (highest first, see below), then by object count (most first), then by name.
@@ -156,15 +149,14 @@ A pack holding all objects of another holds its markers too, so it never ranks l
 
 All checkouts compute the same view, the refs they show, from the same logs.
 
-1. Every pushed value of a ref is an entry.
-2. An entry is hidden if a later push replaced it (see below).
-3. An entry is also hidden if another entry's commit contains it.
+1. An entry (see Push records) is hidden if a later push replaced it (see below).
+2. An entry is also hidden if another entry's commit contains it.
    A fast-forward simply wins.
-4. The remaining entries are live.
+3. The remaining entries are live.
    If there is one, it is the ref.
-5. If there are several, the pushes diverged.
+4. If there are several, the pushes diverged.
    The newest push keeps the name.
-   Each other one becomes a conflict branch (see Conflict branches), unless it holds the same value.
+   Each other one becomes a conflict ref (see Conflict refs), unless it holds the same value.
    `HEAD` gets none; it just shows the newest.
 
 "Newest" is the push date (by the pushing computer's clock), not the commit date.
@@ -182,36 +174,36 @@ Other diverged entries that it does not contain stay live.
 So a push never silently discards someone else's work.
 
 A delete is a push without a value.
-Deleting a conflict branch replaces only its entry.
+Deleting a conflict ref replaces only its entry.
 
 ## Pushing
 
 The helper does not re-implement Git's push rules; Git checks them itself.
 Before sending a push, Git compares it with the values the helper advertises.
 It rejects a non-fast-forward without force, a stale `--force-with-lease`, and a moved tag.
-For that, Git needs the advertised commits locally.
-Without them, Git rejects a normal push with "fetch first" and passes a forced one on unchecked.
+For that, Git needs the advertised commits locally; without them, it rejects a normal push
+with "fetch first" and passes a forced one on unchecked.
 
 So before advertising, the helper copies the objects of all advertised refs into the local repo.
 It changes no ref, like a fetch that updates nothing.
 The cache stays locked until the push ends, so the advertised values stay valid.
 The names of pushes that lost to a name clash are advertised too, so Git checks pushes to them.
 
-A push that reaches the helper has passed Git's checks.
-An update to a commit that does not contain the shown one is therefore forced, and recorded as such.
+A push reaching the helper has passed Git's checks,
+so an update to a commit not containing the shown one is forced and recorded as such.
 
 The helper only checks what a Git server checks on its side, plus this remote's own rules:
 
 - a branch must hold a commit;
 - a ref without a namespace, like `refs/stash`, can only be deleted;
 - `HEAD` can't be pushed; the helper sets it on the first push;
-- a pushed name must not clash with a shown name (see Conflict branches);
+- a pushed name must not clash with a shown name (see Conflict refs);
 - a name with a `sync-conflict` part accepts only deletes;
 - `refs/syncfolder/` is reserved.
 
 If one of these rejects a ref, the whole push is rejected.
 
-## Conflict branches
+## Conflict refs
 
 Git can't store some pairs of names together, such as `feature` and `feature/x`, or `Topic` and `topic`.
 The helper treats case variants as clashes on every system, since some checkouts can't store both.
@@ -219,14 +211,14 @@ Like a server, it rejects a push whose name clashes with a shown name, unless th
 
 Concurrent pushes, and the lost changes a copied checkout pushes again, only meet after syncing.
 A push then loses if pushes diverged (see Combining the logs), or if its name clashes with a newer push's.
-A fetch reports it, and it is shown as a conflict branch:
+A fetch reports it, and it is shown as a conflict ref:
 its name gets `sync-conflict/{short ID}/` after the namespace, so `refs/heads/main` becomes `refs/heads/sync-conflict/{short ID}/main`.
 `{short ID}` is the first eight characters of the pushing checkout's ID.
 
-- To keep its change, get it where you want it, usually by merging, then delete the conflict branch.
-- Pushes to a name with a `sync-conflict` part, in any case, are rejected, except deletes.
-  This keeps such names free for conflict branches.
-- If a conflict branch still clashes, for example because two checkout IDs start with the same eight characters,
+- To keep its change, get it where you want it, usually by merging, then delete the conflict ref.
+- Pushes to a name with a `sync-conflict` part (case-insensitive) are rejected, except deletes.
+  This keeps such names free for conflict refs.
+- If a conflict ref still clashes, for example because two checkout IDs start with the same eight characters,
   it is not shown, with a warning; `--status` lists it.
 
 ## Local cache
@@ -265,7 +257,6 @@ Garbage collection (GC) deletes objects no ref needs any more, such as a large f
 It runs only when called, never on its own:
 `git-remote-syncfolder --gc [--expire={time}] [--confirm-uploads-done] [{remote}]`.
 `{time}` uses Git's date format, as in `git prune --expire`; the default is `2.weeks.ago`.
-GC needs Git 2.43 or newer, as older Git cannot walk past a missing commit.
 
 ### What is garbage
 
@@ -282,14 +273,12 @@ It then stops and names the refs unless the store holds everything the first gro
 a walk cannot see past a missing object, so what lies below it would look like garbage.
 For the second group, GC keeps what the walk can still find.
 
-Both the kept objects and the garbage come from full walks.
-Excluding the kept values would shorten the walk, but Git may then still list objects they reach,
-such as a file deleted and later added again.
+Both the kept objects and the garbage come from full walks; excluding the kept values would shorten the walk,
+but Git may then still list objects they reach, such as a file deleted and later added again.
 
 ### What GC changes
 
-GC combines the packs with this garbage (see Combining packs).
-Packs younger than `{time}` keep all their objects.
+GC combines the packs with this garbage (see Combining packs); packs younger than `{time}` keep all their objects.
 An old pack with garbage usually has no cover yet, so the first run writes one,
 and a run at least a day later deletes the pack; GC says when.
 To free the space sooner, wait until the sync tool has uploaded the new pack, then run `--gc --confirm-uploads-done`.
@@ -309,7 +298,6 @@ GC judges garbage by its own view. An object it deletes could still matter to:
 
 All three need a view older than `{time}`, such as a machine offline that long,
 or a clock that is wrong by that much, since push dates come from the pushing computer.
-Even then, nothing is lost while a checkout has the objects:
-its next push restores them (see Partial sync).
+Even then, nothing is lost while a checkout has the objects: its next push restores them (see Partial sync).
 Until then, other machines show only the logs they can accept.
 

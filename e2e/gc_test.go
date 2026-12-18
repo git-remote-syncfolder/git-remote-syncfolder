@@ -9,17 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
-
-// requireGC skips tests that need Git 2.43's --missing=allow-any.
-func requireGC(t *testing.T) {
-	t.Helper()
-	if !git.AtLeast(2, 43) {
-		t.Skip("--gc needs Git 2.43 or newer")
-	}
-}
 
 // pushBigAway commits a big blob to main, pushes it, then force-pushes x back
 // and returns the blob's ID.
@@ -104,7 +94,6 @@ func TestGCTwoRuns(t *testing.T) {
 	for _, format := range []objFormat{sha1, sha256} {
 		t.Run(string(format), func(t *testing.T) {
 			t.Parallel()
-			requireGC(t)
 			w := newWorld(t)
 			a, b := w.machine("a"), w.machine("b")
 			a.init(w, format)
@@ -172,7 +161,6 @@ func TestGCTwoRuns(t *testing.T) {
 // was replaced just now alone.
 func TestGCDefaultExpiryKeepsRecentGarbage(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -195,7 +183,6 @@ func TestGCDefaultExpiryKeepsRecentGarbage(t *testing.T) {
 // garbage.
 func TestGCRefusesIncompleteKeptObjects(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -219,7 +206,6 @@ func TestGCRefusesIncompleteKeptObjects(t *testing.T) {
 // still accepts both logs, whatever order it reads them in.
 func TestGCAcceptReplacedLogs(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -284,7 +270,6 @@ func copyDeletions(t *testing.T, src, dst string) {
 // live entry, so GC keeps it even though an old entry also held it.
 func TestGCKeepsReaddedBlob(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -317,7 +302,6 @@ func TestGCKeepsReaddedBlob(t *testing.T) {
 // checkout repo and stages the new pack there.
 func TestGCFetchOnlyCheckout(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -353,7 +337,6 @@ func TestGCFetchOnlyCheckout(t *testing.T) {
 // TestGCInvalidExpire: a bad --expire changes nothing; now still works.
 func TestGCInvalidExpire(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -381,7 +364,6 @@ func TestGCInvalidExpire(t *testing.T) {
 // exist only in the first pack, so group 2 must keep them.
 func TestGCKeepsRecentSharedObjects(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)
@@ -415,7 +397,6 @@ func TestGCKeepsRecentSharedObjects(t *testing.T) {
 // it deletes or writes anything.
 func TestGCRepairFailureStops(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a := w.machine("a")
 	a.init(w, sha1)
@@ -443,7 +424,6 @@ func TestGCRepairFailureStops(t *testing.T) {
 // waiting for the new pack to age.
 func TestGCConfirmUploadsDone(t *testing.T) {
 	t.Parallel()
-	requireGC(t)
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
 	a.init(w, sha1)

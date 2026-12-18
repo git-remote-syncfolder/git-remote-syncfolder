@@ -697,9 +697,9 @@ func folderSnapshot(t *testing.T, dir string) map[string]string {
 	return m
 }
 
-// setupConflictBranch returns c, which has a clone of a folder where a's older
+// setupConflictRef returns c, which has a clone of a folder where a's older
 // lost to b's concurrent newer and is shown as sync-conflict/<short idA>/<older>.
-func setupConflictBranch(t *testing.T, older, newer string) (w *world, c *machine, x, idA string) {
+func setupConflictRef(t *testing.T, older, newer string) (w *world, c *machine, x, idA string) {
 	t.Helper()
 	w = newWorld(t)
 	a, b, c := w.machine("a"), w.machine("b"), w.machine("c")
@@ -763,13 +763,13 @@ func TestVisibleClashRejected(t *testing.T) {
 }
 
 // TestPushToConflictOriginal: a push to the original name of a shown conflict
-// branch still gets Git's non-fast-forward check, is rejected where it would
+// ref still gets Git's non-fast-forward check, is rejected where it would
 // hide the ref it clashes with, and can delete it.
 func TestPushToConflictOriginal(t *testing.T) {
 	t.Parallel()
 	t.Run("D/F non-fast-forward", func(t *testing.T) {
 		t.Parallel()
-		w, c, x, idA := setupConflictBranch(t, "feature", "feature/x")
+		w, c, x, idA := setupConflictRef(t, "feature", "feature/x")
 		w.git(c.work, "checkout", "-q", "-b", "feature", x+"~1")
 		w.commit(c, "w")
 		before := w.logTip(c)
@@ -792,7 +792,7 @@ func TestPushToConflictOriginal(t *testing.T) {
 		older, newer := pair[0], pair[1]
 		t.Run(older+" fast-forward rejected", func(t *testing.T) {
 			t.Parallel()
-			w, c, x, idA := setupConflictBranch(t, older, newer)
+			w, c, x, idA := setupConflictRef(t, older, newer)
 			w.git(c.work, "checkout", "-q", "-b", older, x)
 			z := w.commit(c, "z")
 			before, refs := w.logTip(c), w.lsRemote("", "syncfolder::"+c.folder)
@@ -803,7 +803,7 @@ func TestPushToConflictOriginal(t *testing.T) {
 			conflict := conflictRef(older, idA)
 			out, err = w.run(c.work, "git", "push", "origin", z+":"+conflict)
 			if err == nil || !strings.Contains(out, conflict+" has a sync-conflict part and accepts only deletes") {
-				t.Fatalf("push to the conflict branch was not rejected: %v\n%s", err, out)
+				t.Fatalf("push to the conflict ref was not rejected: %v\n%s", err, out)
 			}
 			if w.logTip(c) != before {
 				t.Fatal("rejected push recorded an event")
@@ -820,7 +820,7 @@ func TestPushToConflictOriginal(t *testing.T) {
 	}
 	t.Run("case non-fast-forward", func(t *testing.T) {
 		t.Parallel()
-		w, c, x, idA := setupConflictBranch(t, "Topic", "topic")
+		w, c, x, idA := setupConflictRef(t, "Topic", "topic")
 		w.git(c.work, "checkout", "-q", "-b", "Topic", x+"~1")
 		w.commit(c, "w")
 		before := w.logTip(c)

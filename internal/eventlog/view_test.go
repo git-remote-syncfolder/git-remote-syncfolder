@@ -160,16 +160,16 @@ func checkView(t *testing.T, v View, want map[string]string) {
 	}
 }
 
-// checkClash checks that ref, which clashes with clash, is the conflict branch
-// branch with value.
-func checkClash(t *testing.T, v View, ref, clash, branch, value string) {
+// checkClash checks that ref, which clashes with clash, is the conflict ref
+// name with value.
+func checkClash(t *testing.T, v View, ref, clash, name, value string) {
 	t.Helper()
-	c, ok := v.Conflicts[r(branch)]
+	c, ok := v.Conflicts[r(name)]
 	if !ok || c.Ref.String() != ref || c.Clash.String() != clash {
-		t.Fatalf("conflict branch %s of %s clashing with %s not found: %v", branch, ref, clash, v.Conflicts)
+		t.Fatalf("conflict ref %s of %s clashing with %s not found: %v", name, ref, clash, v.Conflicts)
 	}
 	if got := nameOf(c.Value); got != value {
-		t.Fatalf("%s value = %s, want %s", branch, got, value)
+		t.Fatalf("%s value = %s, want %s", name, got, value)
 	}
 }
 
@@ -197,13 +197,13 @@ func TestViewConflictShowsNewestAsWinner(t *testing.T) {
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "f1", "B", 2, "refs/heads/main updated to d2\n"),
 	}
-	// B is newest and wins; A's entry is a conflict branch, its own ID too.
+	// B is newest and wins; A's entry is a conflict ref, its own ID too.
 	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "d2", "refs/heads/sync-conflict/A/main": "c2"})
 }
 
-// TestViewConflictBranchUsesShortID: a conflict branch name holds the first
+// TestViewConflictRefUsesShortID: a conflict ref name holds the first
 // eight characters of the checkout ID.
-func TestViewConflictBranchUsesShortID(t *testing.T) {
+func TestViewConflictRefUsesShortID(t *testing.T) {
 	events := []Event{
 		ev(t, "e1", "0123456789abcdef0123456789abcdef", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "f1", "fedcba9876543210fedcba9876543210", 2, "refs/heads/main updated to d2\n"),
@@ -220,7 +220,7 @@ func TestViewShortIDCollisionDropped(t *testing.T) {
 		ev(t, "g1", "B", 3, "refs/heads/main updated to x2\n"),
 	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/main": "x2", "refs/heads/sync-conflict/01234567/main": "d2"})
-	if len(v.Dropped) != 1 || v.Dropped[0].Branch.String() != "refs/heads/sync-conflict/01234567/main" || nameOf(v.Dropped[0].Value) != "c2" {
+	if len(v.Dropped) != 1 || v.Dropped[0].ConflictRef.String() != "refs/heads/sync-conflict/01234567/main" || nameOf(v.Dropped[0].Value) != "c2" {
 		t.Fatalf("dropped = %v, want the older c2", v.Dropped)
 	}
 }
@@ -286,7 +286,7 @@ func TestViewPeelsTagsOnly(t *testing.T) {
 	checkView(t, v, map[string]string{"refs/tags/v": "t2", "refs/tags/w": "c1", "refs/tags/sync-conflict/A/w": "tr"})
 }
 
-func TestViewHeadHasNoConflictBranches(t *testing.T) {
+func TestViewHeadHasNoConflictRefs(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c1\n"),
 		ev(t, "e2", "B", 2, "refs/heads/dev updated to c2\n"),
@@ -296,7 +296,7 @@ func TestViewHeadHasNoConflictBranches(t *testing.T) {
 	checkView(t, v, map[string]string{"refs/heads/main": "c1", "refs/heads/dev": "c2", "HEAD": "refs/heads/dev"})
 }
 
-func TestViewOlderCaseVariantIsConflictBranch(t *testing.T) {
+func TestViewOlderCaseVariantIsConflictRef(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/Topic updated to c1\n"),
 		ev(t, "f1", "B", 2, "refs/heads/topic updated to c2\n"),
@@ -309,34 +309,34 @@ func TestViewOlderCaseVariantIsConflictBranch(t *testing.T) {
 	}
 }
 
-// TestViewConflictBranchDoesNotOverwriteRef: a newer real ref named like a
-// conflict branch, which a log can hold though pushes refuse it, keeps its
-// name; the conflict branch is not shown.
-func TestViewConflictBranchDoesNotOverwriteRef(t *testing.T) {
+// TestViewConflictRefDoesNotOverwriteRef: a newer real ref named like a
+// conflict ref, which a log can hold though pushes refuse it, keeps its
+// name; the conflict ref is not shown.
+func TestViewConflictRefDoesNotOverwriteRef(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "e2", "B", 3, "refs/heads/main updated to d2\n"),
 		ev(t, "e3", "C", 2, "refs/heads/sync-conflict/A/main updated to x2\n"),
 	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/main": "d2", "refs/heads/sync-conflict/A/main": "x2"})
-	if len(v.Dropped) != 1 || v.Dropped[0].Branch.String() != "refs/heads/sync-conflict/A/main" || nameOf(v.Dropped[0].Value) != "c2" {
+	if len(v.Dropped) != 1 || v.Dropped[0].ConflictRef.String() != "refs/heads/sync-conflict/A/main" || nameOf(v.Dropped[0].Value) != "c2" {
 		t.Fatalf("dropped = %v, want the conflict entry c2", v.Dropped)
 	}
 }
 
-func TestViewConflictBranchDFDoesNotBrick(t *testing.T) {
+func TestViewConflictRefDFDoesNotBrick(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c2\n"),
 		ev(t, "e2", "B", 3, "refs/heads/main updated to d2\n"),
 		ev(t, "e3", "C", 2, "refs/heads/sync-conflict/A/main/x updated to x2\n"),
 	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/main": "d2", "refs/heads/sync-conflict/A/main/x": "x2"})
-	if len(v.Dropped) != 1 || v.Dropped[0].Branch.String() != "refs/heads/sync-conflict/A/main" {
+	if len(v.Dropped) != 1 || v.Dropped[0].ConflictRef.String() != "refs/heads/sync-conflict/A/main" {
 		t.Fatalf("dropped = %v, want the conflict entry", v.Dropped)
 	}
-	// A conflict branch not shown is not advertised for push.
-	if _, ok := v.PushTargets()[v.Dropped[0].Branch]; ok {
-		t.Fatalf("not shown %s advertised for push", v.Dropped[0].Branch)
+	// A conflict ref not shown is not advertised for push.
+	if _, ok := v.PushTargets()[v.Dropped[0].ConflictRef]; ok {
+		t.Fatalf("not shown %s advertised for push", v.Dropped[0].ConflictRef)
 	}
 }
 
@@ -411,7 +411,7 @@ func TestViewClashExamples(t *testing.T) {
 	}
 }
 
-func TestViewClashingConflictBranchDropped(t *testing.T) {
+func TestViewClashingConflictRefDropped(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/Feature/x updated to c1\n"),
 		ev(t, "e2", "B", 2, "refs/heads/feature/y updated to c2\n"),
@@ -419,9 +419,9 @@ func TestViewClashingConflictBranchDropped(t *testing.T) {
 	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/feature/y": "c2", "refs/heads/sync-conflict/A/Feature/x": "c3"})
 	d := v.Dropped
-	if len(d) != 1 || d[0].Branch.String() != "refs/heads/sync-conflict/A/Feature/x" || d[0].Ref.String() != "refs/heads/Feature/x" ||
+	if len(d) != 1 || d[0].ConflictRef.String() != "refs/heads/sync-conflict/A/Feature/x" || d[0].Ref.String() != "refs/heads/Feature/x" ||
 		d[0].Clash.String() != "refs/heads/feature/y" || d[0].Kept.String() != "refs/heads/sync-conflict/A/Feature/x" {
-		t.Fatalf("dropped = %v, want Feature/x's conflict branch", d)
+		t.Fatalf("dropped = %v, want Feature/x's conflict ref", d)
 	}
 	if clash, ok := v.Clash(r("refs/heads/Feature/x")); !ok || clash.String() != "refs/heads/feature/y" {
 		t.Fatalf("Clash(Feature/x) = %v, %v, want feature/y", clash, ok)
@@ -484,7 +484,7 @@ func TestPushTargetsIncludeClashingRefs(t *testing.T) {
 }
 
 // TestPushTargetsKeepSpecificConflictValue: a real branch named like a
-// conflict branch keeps its own value over the conflict branch that is not
+// conflict ref keeps its own value over the conflict ref that is not
 // shown.
 func TestPushTargetsKeepSpecificConflictValue(t *testing.T) {
 	v := Combine([]Event{

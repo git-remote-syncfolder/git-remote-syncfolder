@@ -64,7 +64,7 @@ If the checkout has no unique syncfolder remote, name it explicitly.
 
     git-remote-syncfolder --status [{remote}]
 
-Lists the remote's refs with who pushed them and when, and why conflict branches exist.
+Lists the remote's refs with who pushed them and when, and why conflict refs (branches, tags, ...) exist.
 It shows the state of the last fetch or push and changes nothing.
 
 #### Log
@@ -81,15 +81,41 @@ on. It shows the state of the last fetch or push and changes nothing.
 Deletes objects that no branch or tag needs any more, such as a large file that was force-pushed
 away. Only what became unneeded before `{time}` is deleted; the default is `2.weeks.ago` (Git's
 date format, as in `git prune`).
+A checkout offline for longer keeps its data locally, and its next push restores what it still needs.
 
-GC may need a second run a day later, so its new pack can upload first; the first run says when.
-Once the sync tool has uploaded everything, `--gc --confirm-uploads-done` frees the space at once.
+A pack older than `{time}` holding only garbage goes at once. A pack whose needed objects GC moves
+into a new pack goes only after the [one-day wait](#one-day-wait-before-deleting-redundant-packs),
+so GC may need a second run a day later; the first run says when.
+
+To skip the wait, run `--gc --confirm-uploads-done` once the sync tool has uploaded this machine's
+packs.
 
 ## Requirements
 
 - macOS or Linux. Windows is not supported; use WSL there.
-- Git 2.32 or newer (older Git versions ignore `GIT_CONFIG_GLOBAL`, which keeps your Git config out of the helper's internal Git calls).
-  `--gc` needs Git 2.43 or newer.
+- Git 2.43 or newer.
+
+## Differences from a regular Git remote
+
+- Diverged pushes to a branch or tag are all kept: the newest, by the pushing machine's clock, keeps
+  the name; each other one with a different value becomes `sync-conflict/{short checkout ID}/{name}`.
+- A push whose name clashes with an existing one, like `feature/x` with `feature`, is rejected, as on a
+  server; names that differ only in case clash too, on every system. Clashing pushes that meet only
+  after syncing turn the older one into `sync-conflict/{short checkout ID}/{name}` too, even if both
+  hold the same value.
+- A fetch or push reports conflict refs, and `--status` lists them all. To keep a conflict ref's change,
+  get it where you want it, usually by merging, then delete the conflict ref.
+- A ref whose name has a `sync-conflict` part (case-insensitive) can only be deleted.
+
+### One-day wait before deleting redundant packs
+
+A push or `--gc` may merge packs into a new one. A later push or `--gc` deletes the merged packs once
+the new one is a day old, uploaded or not. The day lets the sync tool upload it before the deletions sync.
+If the machine that wrote it is lost before uploading it, a push from a checkout that has the objects
+restores them.
+`--gc --confirm-uploads-done` skips the wait.
+
+For details, see [Design](docs/design.md).
 
 ## Recovery
 
@@ -99,9 +125,7 @@ to these repositories directly.
 Each `v1-{format}/{checkout ID}.git` holds the branches and tags of that checkout's last push.
 Show each last push, with its date and author `{hostname}:{path} {checkout ID}`:
 
-    for r in ~/sync/project/v1-*/*.git; do
-      git -C "$r" log -1 refs/syncfolder/log
-    done
+    for r in ~/sync/project/v1-*/*.git; do git -C "$r" log -1 refs/syncfolder/log; done
 
 Clone the one you want (`--no-local` makes the clone independent of the folder):
 

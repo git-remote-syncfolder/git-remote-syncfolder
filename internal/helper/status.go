@@ -18,7 +18,7 @@ import (
 )
 
 // Status prints the refs of a syncfolder remote as this checkout's last fetch
-// or push cached them: who pushed each one and why conflict branches exist.
+// or push cached them: who pushed each one and why conflict refs exist.
 // It changes nothing.
 func Status(args []string) error {
 	r, rest, err := findRemote(args)
@@ -100,7 +100,7 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 	}
 	slices.SortFunc(rows, func(x, y row) int { return strings.Compare(x.name.String(), y.name.String()) })
 
-	// A row is its ref's winner unless it is a conflict branch because pushes diverged.
+	// A row is its ref's winner unless it is a conflict ref because pushes diverged.
 	winner := func(r row) bool { return r.conflict == nil || r.conflict.Clash != eventlog.RefName{} }
 	losers := map[eventlog.RefName][]string{}
 	width := 0

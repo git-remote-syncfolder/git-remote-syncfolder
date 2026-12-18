@@ -107,7 +107,7 @@ func TestParseVersion(t *testing.T) {
 		ok        bool
 	}{
 		{"old", "git version 2.30.1", "2.30.1", 2, 30, true},
-		{"minimum", "git version 2.32.0", "2.32.0", 2, 32, true},
+		{"minimum", "git version 2.43.0", "2.43.0", 2, 43, true},
 		{"apple", "git version 2.39.5 (Apple Git-154)", "2.39.5", 2, 39, true},
 		{"windows", "git version 2.32.0.windows.1", "2.32.0.windows.1", 2, 32, true},
 		{"unparseable", "", "", 0, 0, false},

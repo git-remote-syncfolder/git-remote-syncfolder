@@ -11,30 +11,30 @@ import (
 // Each explanation of the view has one sentence here, which both fetch
 // warnings and --status use. They state facts; docs/design.md says what to do.
 
-// winsWhy explains a push that wins over the conflict branches losers.
+// winsWhy explains a push that wins over losers, named by their conflict refs.
 func winsWhy(losers []string) string {
 	return "diverged: this push wins over " + strings.Join(losers, ", ")
 }
 
-// conflictWhy explains a conflict branch: its ref diverged, or clashes.
+// conflictWhy explains a conflict ref: its ref diverged, or clashes.
 func conflictWhy(c eventlog.Conflict) string {
 	if c.Clash == (eventlog.RefName{}) {
-		return fmt.Sprintf("conflict branch of %s, which diverged", shortRef(c.Ref.String()))
+		return fmt.Sprintf("conflict ref of %s, which diverged", shortRef(c.Ref.String()))
 	}
-	return fmt.Sprintf("conflict branch of %s, which clashes with %s", shortRef(c.Ref.String()), shortRef(c.Clash.String()))
+	return fmt.Sprintf("conflict ref of %s, which clashes with %s", shortRef(c.Ref.String()), shortRef(c.Clash.String()))
 }
 
-// droppedWhy explains a conflict branch that is not shown.
+// droppedWhy explains a conflict ref that is not shown.
 func droppedWhy(d eventlog.Collision) string {
-	branch, ref := shortRef(d.Branch.String()), shortRef(d.Ref.String())
-	if d.Branch == d.Kept {
-		return fmt.Sprintf("%s: conflict branch of %s, but another push has this name", branch, ref)
+	name, ref := shortRef(d.ConflictRef.String()), shortRef(d.Ref.String())
+	if d.ConflictRef == d.Kept {
+		return fmt.Sprintf("%s: conflict ref of %s, but another push has this name", name, ref)
 	}
-	return fmt.Sprintf("%s: conflict branch of %s, clashes with %s", branch, ref, shortRef(d.Kept.String()))
+	return fmt.Sprintf("%s: conflict ref of %s, clashes with %s", name, ref, shortRef(d.Kept.String()))
 }
 
 // viewWarnings lists what a fetch warns about the view on every refresh: each
-// conflict branch of a clash and each conflict branch not shown, sorted.
+// conflict ref of a clash and each conflict ref not shown, sorted.
 func viewWarnings(v eventlog.View) []string {
 	var lines []string
 	for name, c := range v.Conflicts {

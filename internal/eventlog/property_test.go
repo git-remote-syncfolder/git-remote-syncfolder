@@ -28,9 +28,11 @@ func canonView(v View) string {
 		b.WriteString("conflict " + name.name + " " + c.Ref.name + " " + c.Clash.name + " " + c.ID + " " + c.Value.String() + "\n")
 	}
 	dropped := slices.Clone(v.Dropped)
-	slices.SortFunc(dropped, func(x, y Collision) int { return cmp.Or(compareRefs(x.Branch, y.Branch), strings.Compare(x.ID, y.ID)) })
+	slices.SortFunc(dropped, func(x, y Collision) int {
+		return cmp.Or(compareRefs(x.ConflictRef, y.ConflictRef), strings.Compare(x.ID, y.ID))
+	})
 	for _, d := range dropped {
-		b.WriteString("dropped " + d.Branch.name + " " + d.Ref.name + " " + d.Clash.name + " " + d.Kept.name + " " + d.ID + " " + d.Value.String() + "\n")
+		b.WriteString("dropped " + d.ConflictRef.name + " " + d.Ref.name + " " + d.Clash.name + " " + d.Kept.name + " " + d.ID + " " + d.Value.String() + "\n")
 	}
 	ignored := slices.Clone(v.Ignored)
 	slices.SortFunc(ignored, func(x, y Ignored) int { return compareRefs(x.Ref, y.Ref) })
@@ -111,7 +113,7 @@ func TestCombineIsPureOverEventSet(t *testing.T) {
 }
 
 // TestViewPartitionInvariant checks that shown names never clash, that each
-// conflict branch of a clash clashes with what it lost to, and that each one
+// conflict ref of a clash clashes with what it lost to, and that each one
 // not shown clashes with the name that displaced it.
 func TestViewPartitionInvariant(t *testing.T) {
 	var clashes, drops int
@@ -129,10 +131,10 @@ func TestViewPartitionInvariant(t *testing.T) {
 		}
 		for name, c := range v.Conflicts {
 			if _, both := v.Refs[name]; both {
-				t.Errorf("seed %d: %s is both a ref and a conflict branch", seed, name)
+				t.Errorf("seed %d: %s is both a ref and a conflict ref", seed, name)
 			}
-			if c.Branch != name {
-				t.Errorf("seed %d: conflict branch %s stored as %s", seed, c.Branch, name)
+			if c.ConflictRef != name {
+				t.Errorf("seed %d: conflict ref %s stored as %s", seed, c.ConflictRef, name)
 			}
 			shown = append(shown, name)
 		}
@@ -154,8 +156,8 @@ func TestViewPartitionInvariant(t *testing.T) {
 			}
 		}
 		for _, d := range v.Dropped {
-			if !Clashes(d.Branch, d.Kept) {
-				t.Errorf("seed %d: dropped %s does not clash with kept %s", seed, d.Branch, d.Kept)
+			if !Clashes(d.ConflictRef, d.Kept) {
+				t.Errorf("seed %d: dropped %s does not clash with kept %s", seed, d.ConflictRef, d.Kept)
 			}
 		}
 	}

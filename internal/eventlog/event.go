@@ -42,7 +42,7 @@ func (r RefName) IsBranch() bool { return strings.HasPrefix(r.name, "refs/heads/
 // UnderRefs reports whether r is under refs/.
 func (r RefName) UnderRefs() bool { return strings.HasPrefix(r.name, "refs/") }
 
-// conflictPart is the path part that marks conflict branches.
+// conflictPart is the path part that marks conflict refs.
 const conflictPart = "sync-conflict"
 
 // ShortID is how names and messages show a checkout ID: its first eight characters.
@@ -53,7 +53,7 @@ func ShortID(checkout string) string {
 	return checkout
 }
 
-// Conflict returns the conflict branch name of r for a checkout:
+// Conflict returns the conflict ref name of r for a checkout:
 // sync-conflict/{short ID}/ inserted after the namespace, or after refs/
 // without one, e.g. refs/heads/sync-conflict/{short ID}/main.
 func (r RefName) Conflict(checkout string) (RefName, error) {
@@ -62,8 +62,8 @@ func (r RefName) Conflict(checkout string) (RefName, error) {
 	return ParseRef(strings.Join(parts, "/"))
 }
 
-// IsConflict reports whether a part of r is sync-conflict, in any case; such
-// names are reserved for conflict branches.
+// IsConflict reports whether a part of r is sync-conflict, ignoring case; such
+// names are reserved for conflict refs.
 func (r RefName) IsConflict() bool {
 	return slices.ContainsFunc(strings.Split(r.name, "/"), func(p string) bool { return strings.EqualFold(p, conflictPart) })
 }
