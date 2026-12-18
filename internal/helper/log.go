@@ -10,6 +10,9 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
+// ErrUsage reports invalid arguments to a direct command.
+var ErrUsage = errors.New("invalid arguments")
+
 // Log runs git log with args on the push logs of all checkouts, as this
 // checkout's last fetch or push cached them; it changes nothing.
 func Log(args []string) error {

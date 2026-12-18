@@ -351,7 +351,7 @@ func TestGCInvalidExpire(t *testing.T) {
 	if after := folderSnapshot(t, a.folder); !maps.Equal(before, after) {
 		t.Fatal("invalid --expire changed the folder")
 	}
-	if out, err := w.gc(a, "--bogus"); err == nil || !strings.Contains(out, "usage: git-remote-syncfolder --gc") {
+	if out, err := w.gc(a, "--bogus"); err == nil || !strings.Contains(out, "git-remote-syncfolder --gc [") {
 		t.Fatalf("gc with an unknown flag: %v\n%s", err, out)
 	}
 	if out, err := w.gc(a, "--expire=now"); err != nil {

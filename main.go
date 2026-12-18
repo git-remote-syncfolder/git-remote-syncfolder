@@ -17,44 +17,95 @@ import (
 // passes missing commits, which repair and --gc need.
 const minGitMajor, minGitMinor = 2, 43
 
+// help follows the README's usage, in Git's format.
+const help = `usage: git-remote-syncfolder <remote> <path>
+   or: git-remote-syncfolder --status [<remote>]
+   or: git-remote-syncfolder --log [<remote>] [<git log options>]
+   or: git-remote-syncfolder --gc [--expire=<time>] [--confirm-uploads-done] [<remote>]
+   or: git-remote-syncfolder --version
+   or: git-remote-syncfolder --help
+
+Use a synced folder as a Git remote.
+https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder
+
+Remote helper: Git runs the first form for syncfolder::<path> URLs
+    git remote add origin syncfolder::~/sync/project
+    git push -u origin main                 # the first push creates the folder
+    git clone syncfolder::~/sync/project    # on another machine, once the folder has synced
+
+Inspect, in a checkout, as of its last fetch or push; changes nothing
+    --status                  list the refs, who pushed them and when, and why conflict refs exist
+    --log                     show the pushes of all checkouts with git log, newest first
+
+Garbage collection, in a checkout
+    --gc                      delete objects that no branch or tag needs any more
+    --expire=<time>           only what became unneeded before <time> (default: 2.weeks.ago)
+    --confirm-uploads-done    skip the one-day wait once this machine's packs have uploaded
+    <time> format: https://git-scm.com/docs/git-gc#Documentation/git-gc.txt-gcpruneExpire
+
+Other
+    -v, --version             print the version
+    -h, --help                print this help
+
+Direct commands need <remote> only if the checkout has several syncfolder remotes.
+`
+
 func main() {
-	if len(os.Args) == 2 && (os.Args[1] == "-v" || os.Args[1] == "--version") {
+	args := os.Args[1:]
+	cmd := ""
+	if len(args) > 0 {
+		cmd = args[0]
+	}
+	switch cmd {
+	case "-v", "--version":
+		if len(args) != 1 {
+			usageError()
+		}
 		fmt.Println("git-remote-syncfolder", version.Display())
 		return
+	case "-h", "--help":
+		if len(args) != 1 {
+			usageError()
+		}
+		fmt.Print(help)
+		return
+	case "--status", "--log", "--gc":
+	default:
+		// Git's call; a remote name may start with "-".
+		if len(args) != 2 {
+			usageError()
+		}
 	}
 	if err := requireGit(); err != nil {
 		fatal(err)
 	}
-	if len(os.Args) >= 2 && os.Args[1] == "--status" {
-		if err := helper.Status(os.Args[2:]); err != nil {
-			fatal(err)
+	var err error
+	switch cmd {
+	case "--status":
+		err = helper.Status(args[1:])
+	case "--gc":
+		err = helper.GC(args[1:])
+	case "--log":
+		// git log has reported its own failure.
+		var exit *exec.ExitError
+		if err = helper.Log(args[1:]); errors.As(err, &exit) {
+			os.Exit(exit.ExitCode())
 		}
-		return
+	default:
+		err = helper.Run(args[0], args[1])
 	}
-	if len(os.Args) >= 2 && os.Args[1] == "--gc" {
-		if err := helper.GC(os.Args[2:]); err != nil {
-			fatal(err)
-		}
-		return
+	if errors.Is(err, helper.ErrUsage) {
+		usageError()
 	}
-	if len(os.Args) >= 2 && os.Args[1] == "--log" {
-		if err := helper.Log(os.Args[2:]); err != nil {
-			// git log has reported its own failure.
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				os.Exit(exit.ExitCode())
-			}
-			fatal(err)
-		}
-		return
-	}
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: git-remote-syncfolder {remote} {path}; Git runs it for syncfolder::{path} URLs")
-		os.Exit(1)
-	}
-	if err := helper.Run(os.Args[1], os.Args[2]); err != nil {
+	if err != nil {
 		fatal(err)
 	}
+}
+
+// usageError prints the help as an error.
+func usageError() {
+	fmt.Fprint(os.Stderr, help)
+	os.Exit(1)
 }
 
 // requireGit aborts on a Git older than the minimum or an unreadable version.

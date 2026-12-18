@@ -60,6 +60,12 @@ This is optional and not required for regular usage.
 
 If the checkout has no unique syncfolder remote, name it explicitly.
 
+#### Help
+
+    git-remote-syncfolder --help
+
+Shows a summary of all commands; unlike the others, it needs no checkout or remote.
+
 #### Status
 
     git-remote-syncfolder --status [{remote}]
@@ -79,8 +85,8 @@ on. It shows the state of the last fetch or push and changes nothing.
     git-remote-syncfolder --gc [--expire={time}] [--confirm-uploads-done] [{remote}]
 
 Deletes objects that no branch or tag needs any more, such as a large file that was force-pushed
-away. Only what became unneeded before `{time}` is deleted; the default is `2.weeks.ago` (Git's
-date format, as in `git prune`).
+away. Only what became unneeded before `{time}` is deleted; the default is `2.weeks.ago` ([Git's
+date format](https://git-scm.com/docs/git-gc#Documentation/git-gc.txt-gcpruneExpire), as in `git prune`).
 A checkout offline for longer keeps its data locally, and its next push restores what it still needs.
 
 A pack older than `{time}` holding only garbage goes at once. A pack whose needed objects GC moves

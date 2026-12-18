@@ -15,9 +15,6 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
 )
 
-// gcUsage is the command's usage error.
-const gcUsage = "usage: git-remote-syncfolder --gc [--expire=<time>] [--confirm-uploads-done] [{remote}]"
-
 // GC deletes objects no accepted entry needs any more from a remote's folder.
 func GC(args []string) error {
 	expire := "2.weeks.ago"
@@ -30,17 +27,17 @@ func GC(args []string) error {
 		case strings.HasPrefix(arg, "--expire="):
 			expire = strings.TrimPrefix(arg, "--expire=")
 		case strings.HasPrefix(arg, "-"):
-			return errors.New(gcUsage)
+			return ErrUsage
 		default:
 			rest = append(rest, arg)
 		}
 	}
-	r, extra, err := findRemote(rest)
+	if len(rest) > 1 {
+		return ErrUsage
+	}
+	r, _, err := findRemote(rest)
 	if err != nil {
 		return err
-	}
-	if len(extra) > 0 {
-		return errors.New(gcUsage)
 	}
 	repo, _, err := findCheckout()
 	if err != nil {

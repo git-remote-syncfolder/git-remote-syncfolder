@@ -2,7 +2,6 @@ package helper
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -21,12 +20,12 @@ import (
 // or push cached them: who pushed each one and why conflict refs exist.
 // It changes nothing.
 func Status(args []string) error {
-	r, rest, err := findRemote(args)
+	if len(args) > 1 || len(args) == 1 && strings.HasPrefix(args[0], "-") {
+		return ErrUsage
+	}
+	r, _, err := findRemote(args)
 	if err != nil {
 		return err
-	}
-	if len(rest) > 0 {
-		return errors.New("usage: git-remote-syncfolder --status [{remote}]")
 	}
 	path, err := folderPath(r.base, strings.TrimPrefix(r.url, "syncfolder::"))
 	if err != nil {

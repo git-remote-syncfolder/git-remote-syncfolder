@@ -39,3 +39,41 @@ func TestStartupRequiresGit243(t *testing.T) {
 		t.Fatalf("--version = %q, %v", out, err)
 	}
 }
+
+// TestHelp: --help and -h print the help, and invalid arguments print it as
+// an error; neither needs Git.
+func TestHelp(t *testing.T) {
+	t.Parallel()
+	bin, err := exec.LookPath("git-remote-syncfolder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const synopsis = "git-remote-syncfolder --gc [--expire=<time>] [--confirm-uploads-done] [<remote>]"
+	run := func(args ...string) (string, string, error) {
+		var stdout, stderr strings.Builder
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "PATH="+t.TempDir())
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
+	}
+	for _, args := range [][]string{{"--help"}, {"-h"}} {
+		if out, _, err := run(args...); err != nil || !strings.Contains(out, synopsis) {
+			t.Errorf("%v = %q, %v", args, out, err)
+		}
+	}
+	for _, args := range [][]string{{}, {"origin"}, {"--bogus"}, {"--help", "x"}, {"-v", "x"}, {"a", "b", "c"}} {
+		if _, out, err := run(args...); err == nil || !strings.Contains(out, synopsis) {
+			t.Errorf("%v = %q, %v", args, out, err)
+		}
+	}
+
+	// Direct commands check their arguments before looking for a checkout.
+	for _, args := range [][]string{{"--status", "a", "b"}, {"--status", "-x"}, {"--gc", "a", "b"}} {
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = t.TempDir()
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), synopsis) {
+			t.Errorf("%v = %q, %v", args, out, err)
+		}
+	}
+}
