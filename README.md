@@ -1,6 +1,9 @@
 # git-remote-syncfolder
 
-Use a synced folder as a Git remote
+Use a synced folder as a Git remote.
+
+You can sync the folder through cloud storage such as Dropbox or iCloud Drive, sync it
+directly between machines with Syncthing, or share it on a mounted network drive.
 
 ## Status
 
@@ -22,7 +25,10 @@ occur:
 
 ## How git-remote-syncfolder works
 
-`git-remote-syncfolder` gives each checkout its own push log. Even when two machines
+`git-remote-syncfolder` is a Git remote helper that sits between the file system and Git.
+Git calls it for `syncfolder::{path}` remote URLs.
+
+It gives each checkout its own push log. Even when two machines
 push to `main`, they write separate files. The helper reads both logs to decide what Git sees.
 
 When pushes diverge, the newest push (by the pusher's clock) keeps the branch name.
@@ -45,15 +51,10 @@ For regular usage, you don't need to invoke the command directly.
 Git runs the command `git-remote-syncfolder` for `syncfolder::{path}` URLs.
 
 To create the remote from an existing Git repository, use the following commands.
-The first push creates the folder (and intermediate directories, if missing):
+The first push creates the folder (and intermediate folders, if missing):
 
     git remote add origin syncfolder::~/sync/project
     git push -u origin main
-
-To create a fresh Git repository first, you can run, for example:
-
-    git init -b main ~/checkouts/project && cd ~/checkouts/project
-    git commit --allow-empty -m "Initial commit"
 
 To clone the repository on another machine, once the folder has synced:
 
@@ -73,7 +74,7 @@ If the checkout has no unique syncfolder remote, name it explicitly.
 
     git-remote-syncfolder --help
 
-Shows a summary of all commands; unlike the others, it needs no checkout or remote.
+Shows a summary of all commands.
 
 #### Status
 
@@ -164,7 +165,7 @@ After `--gc`, an older checkout repo may name objects that are gone, so clone th
 
 | Remote helper | How it works | What `git-remote-syncfolder` does differently |
 | --- | --- | --- |
-| [git-remote-bundlestore](https://github.com/joevalleyfield/git-remote-bundlestore) | Takes a similar approach, storing **Git bundles** and a push journal in a synced folder. Major compaction creates a self-contained bundle you can clone with Git. | Stores project objects in **shared Git packfiles** and records pushes as Git commits in a separate log for each checkout. New branches reuse existing history. During partial sync, the helper uses each checkout's last complete log. Pushing a merge of both tips clears the conflict branch.<br><br>Each push updates a [recovery snapshot](#recovery) that uses the shared packs. By default, a later push or `--gc` deletes redundant packs only when the **replacement pack** is [at least a day old](#one-day-wait-before-deleting-redundant-packs), giving it time to upload. |
+| [git-remote-bundlestore](https://github.com/joevalleyfield/git-remote-bundlestore) | Takes a similar approach, storing **Git bundles** and a push journal in a synced folder. Major compaction creates a self-contained bundle you can clone with Git. | Branches reuse history through **shared Git packfiles**. Each checkout has its own push log and [recovery snapshot](#recovery). During partial sync, fetch uses the last complete logs. Pushing a merge of both tips clears the conflict branch. By default, replacement packs get [a day to upload](#one-day-wait-before-deleting-redundant-packs) before cleanup. |
 | [git-remote-dropbox](https://github.com/anishathalye/git-remote-dropbox) | Uses the Dropbox API directly, bypassing the desktop sync client. | You can use any folder sync tool, push offline and let the folder sync when you reconnect. |
 | [git-remote-rclone](https://github.com/datalad/git-remote-rclone) | Uses rclone to transfer a compressed archive of a bare repository. | New objects go into separate packs, so the sync tool can upload small changes without resending the whole repository. |
 

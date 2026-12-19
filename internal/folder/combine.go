@@ -340,7 +340,7 @@ func (f Folder) writeMergePack(id string, inputs []pack, at time.Time) error {
 		in.WriteString(p.name + "\n")
 	}
 	g := f.Repo(id).With("GIT_OBJECT_DIRECTORY=" + f.Path("objects"))
-	hash, err := g.Pipe(in.String(), "-c", "pack.writeReverseIndex=true",
+	hash, err := g.Pipe(in.String(), "-c", noReverseIndex,
 		"pack-objects", "--stdin-packs", "-q", filepath.Join(stage, "pack"))
 	if err != nil {
 		return err
@@ -387,7 +387,7 @@ func (f Folder) writeGeneratedPack(id, format string, ids map[string]bool, gener
 	}
 	packRepo := git.Bare(repoDir).With("GIT_OBJECT_DIRECTORY="+f.Path("objects"),
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES="+markerDir)
-	hash, err := packRepo.Pipe(strings.Join(sorted, "\n")+"\n", "-c", "pack.writeReverseIndex=true",
+	hash, err := packRepo.Pipe(strings.Join(sorted, "\n")+"\n", "-c", noReverseIndex,
 		"pack-objects", "-q", filepath.Join(stage, "pack"))
 	if err != nil {
 		return err

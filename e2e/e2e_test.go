@@ -475,14 +475,16 @@ func assertLayout(t *testing.T, folder, id string, format objFormat) {
 	mustExist(t, filepath.Join(repo, "HEAD"))
 	mustExist(t, filepath.Join(repo, "refs", "heads", "main"))
 	mustExist(t, filepath.Join(repo, "refs", "syncfolder", "log"))
-	packs, err := filepath.Glob(filepath.Join(dataDir(t, folder), "objects", "pack", "*.pack"))
+	packs, err := filepath.Glob(filepath.Join(version, "objects", "pack", "*.pack"))
 	if err != nil || len(packs) == 0 {
 		t.Fatalf("no packs in store: %v", err)
 	}
 	for _, p := range packs {
-		base := strings.TrimSuffix(p, ".pack")
-		for _, ext := range []string{".idx", ".rev"} {
-			mustExist(t, base+ext)
+		mustExist(t, strings.TrimSuffix(p, ".pack")+".idx")
+	}
+	for _, dir := range []string{version, repo} {
+		if revs, err := filepath.Glob(filepath.Join(dir, "objects", "pack", "*.rev")); err != nil || len(revs) != 0 {
+			t.Fatalf("reverse indexes in the folder: %v, %v", revs, err)
 		}
 	}
 }

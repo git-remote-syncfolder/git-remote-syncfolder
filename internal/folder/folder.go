@@ -266,10 +266,14 @@ func (f Folder) InitCheckout(id, format string) error {
 	return os.WriteFile(alternates, []byte("../../objects\n"), 0o666)
 }
 
+// Git can rebuild reverse indexes in memory instead of syncing a third file per pack.
+const noReverseIndex = "pack.writeReverseIndex=false"
+
 // RepackCheckout rolls the checkout repo's loose objects and packs into a
 // geometric series, using only its own objects and no bitmaps.
 func (f Folder) RepackCheckout(id string) error {
-	_, err := git.Bare(f.Path(id+".git")).Run("repack", "--geometric=2", "-d", "-l", "-q", "--no-write-bitmap-index")
+	_, err := git.Bare(f.Path(id+".git")).Run("-c", noReverseIndex,
+		"repack", "--geometric=2", "-d", "-l", "-q", "--no-write-bitmap-index")
 	return err
 }
 
@@ -300,7 +304,7 @@ func (f Folder) writePack(g git.Repo, dir, input string, options ...string) erro
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return err
 	}
-	args := append([]string{"-c", "pack.writeReverseIndex=true", "pack-objects", "-q"}, options...)
+	args := append([]string{"-c", noReverseIndex, "pack-objects", "-q"}, options...)
 	hash, err := g.Pipe(input, append(args, filepath.Join(dir, "pack"))...)
 	if err != nil {
 		return err
@@ -329,7 +333,7 @@ func (f Folder) storePack(dir, hash string) error {
 			}
 		}
 	}
-	for _, ext := range []string{".pack", ".rev", ".idx"} {
+	for _, ext := range []string{".pack", ".idx"} {
 		name := "pack-" + hash + ext
 		src, dst := filepath.Join(dir, name), f.Path("objects", "pack", name)
 		drop := empty

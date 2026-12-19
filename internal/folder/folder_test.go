@@ -203,8 +203,8 @@ func TestRobustWritePackSkipsEmptyPack(t *testing.T) {
 	if err := f.WritePack(g, stage, commit); err != nil {
 		t.Fatal(err)
 	}
-	if names, err := os.ReadDir(f.Path("objects", "pack")); err != nil || len(names) != 3 {
-		t.Fatalf("objects wrote %v, %v; want a pack, index and reverse index", names, err)
+	if names, err := os.ReadDir(f.Path("objects", "pack")); err != nil || len(names) != 2 {
+		t.Fatalf("objects wrote %v, %v; want a pack and its index", names, err)
 	}
 }
 

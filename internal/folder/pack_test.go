@@ -479,7 +479,7 @@ func TestStorePackStampsEntryTime(t *testing.T) {
 }
 
 // TestStorePackRepairsDestination: a staged pack repairs a damaged destination
-// instead of being dropped, and fills in a missing file of a good one.
+// instead of being dropped.
 func TestStorePackRepairsDestination(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -502,8 +502,8 @@ func TestStorePackRepairsDestination(t *testing.T) {
 			data[len(data)/2] ^= 0xff
 			rewrite(t, p, data)
 		}},
-		{"missing rev", func(t *testing.T, dir, name string) {
-			os.Remove(filepath.Join(dir, strings.TrimSuffix(name, ".pack")+".rev"))
+		{"missing idx", func(t *testing.T, dir, name string) {
+			os.Remove(filepath.Join(dir, strings.TrimSuffix(name, ".pack")+".idx"))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -535,11 +535,59 @@ func TestStorePackRepairsDestination(t *testing.T) {
 			if !fx.f.verifyPack(names[0], sha1.Size, sha1.New) {
 				t.Fatal("repaired pack is not content-verified")
 			}
-			if _, err := os.Stat(filepath.Join(dir, strings.TrimSuffix(names[0], ".pack")+".rev")); err != nil {
-				t.Fatalf("reverse index missing: %v", err)
-			}
 		})
 	}
+}
+
+// TestStoreWithReverseIndexes: only the old pack has a reverse index, and it
+// stays until that pack is deleted.
+func TestStoreWithReverseIndexes(t *testing.T) {
+	fx := newPackFixture(t, "sha1")
+	for _, g := range []git.Repo{fx.g, fx.f.Repo(fx.id)} {
+		if _, err := g.Run("config", "pack.writeReverseIndex", "true"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := fx.f.Path("objects", "pack")
+	check := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, dir := range []string{store, fx.stage, fx.f.Path(fx.id+".git", "syncfolder")} {
+			files, err := filepath.Glob(filepath.Join(dir, "*.rev"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, files...)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("reverse indexes = %v, want %v", got, want)
+		}
+	}
+
+	hash, err := fx.g.Pipe(fx.writeCommit("old"), "pack-objects", "-q", "--revs", filepath.Join(store, "pack"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(store, "pack-"+hash+".rev")
+	for i := range 7 {
+		fx.writePack(fmt.Sprintf("new%d", i))
+	}
+	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fx.packCount(); got != 9 {
+		t.Fatalf("packs = %d, want the eight inputs plus the merged one", got)
+	}
+	check(old)
+
+	garbage := fx.newObjects("garbage")
+	fx.writeObjects(slices.Concat(garbage, fx.newObjects("kept")))
+	check(old)
+	fx.age()
+	if res, err := fx.f.DropGarbage(fx.id, "sha1", garbage, time.Now(), false); err != nil || !res.WrotePack || res.DeletedPacks != 8 {
+		t.Fatalf("GC = %+v, %v; want a new pack and the eight inputs deleted", res, err)
+	}
+	check()
 }
 
 // TestPackIncomplete covers the checks that make a pack complete.
@@ -630,7 +678,7 @@ func TestPackIncomplete(t *testing.T) {
 		{"name mismatch", func(t *testing.T, dir, name string) {
 			base := strings.TrimSuffix(name, ".pack")
 			other := "pack-" + strings.Repeat("f", 40)
-			for _, ext := range []string{".pack", ".rev", ".idx"} {
+			for _, ext := range []string{".pack", ".idx"} {
 				os.Rename(filepath.Join(dir, base+ext), filepath.Join(dir, other+ext))
 			}
 		}},
