@@ -160,6 +160,14 @@ Clone the one you want (`--no-local` makes the clone independent of the folder):
 
 After `--gc`, an older checkout repo may name objects that are gone, so clone the one with the newest push.
 
+## Related work
+
+| Remote helper | How it works | What `git-remote-syncfolder` does differently |
+| --- | --- | --- |
+| [git-remote-bundlestore](https://github.com/joevalleyfield/git-remote-bundlestore) | Takes a similar approach, using Git bundles and a push journal in a synced folder. | Pushing a new branch reuses history already stored for other branches. If two pushes diverge, pushing a merge of both tips automatically removes the conflict branch. |
+| [git-remote-dropbox](https://github.com/anishathalye/git-remote-dropbox) | Uses the Dropbox API directly, bypassing the desktop sync client. | You can use any folder sync tool, push offline and let the folder sync when you reconnect. |
+| [git-remote-rclone](https://github.com/datalad/git-remote-rclone) | Uses rclone to transfer a compressed archive of a bare repository. | New objects go into separate packs, so the sync tool can upload small changes without resending the whole repository. |
+
 ## Contributing
 
 Questions, bug reports, improvement proposals and ideas are welcome! Please open an
