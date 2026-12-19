@@ -1,318 +1,274 @@
 # Design
 
-## Idea
+Git expects one answer to “where does `main` point?” Two machines can push different
+answers before their folders sync. Instead of making both machines update the same
+branch file, `git-remote-syncfolder` gives **each checkout its own push log**.
 
-Each checkout writes only its own files in the synced folder.
-So the sync tool never has two versions of one file.
-The helper reads all checkouts' files and combines them into one remote.
+1. **Push.** Write the new Git objects to a shared store. Record the branch and tag
+   changes together in the pushing checkout's log.
+2. **Sync.** The sync tool copies files in any order. If a log arrives before its
+   objects, the helper keeps using the last complete version of that log.
+3. **Fetch.** Combine the usable logs into one set of branches and tags. With the
+   same logs and objects, every checkout computes the same result.
+
+## Assumptions
+
+- **Sync can be delayed or incomplete.** The sync tool may deliver files and deletions
+  in any order, so each machine can temporarily see a different, incomplete folder.
+- **All changes originate in `git-remote-syncfolder`.** The sync tool only propagates
+  those changes. The design assumes no manual edits or other arbitrary modifications.
+
+## Two pushes to `main`
+
+A laptop and a desktop start at the same commit. Each makes a different change and runs
+`git push origin main` before the folder syncs. Neither push has seen the other.
+
+| Push time (pusher's clock) | Checkout | Commit | After sync and `git fetch origin` |
+| --- | --- | --- | --- |
+| 10:00 | Laptop | Change A | `origin/sync-conflict/a13e9c02/main` |
+| 10:05 | Desktop | Change B | `origin/main` |
+
+The newer push keeps the name. On the laptop, `main` still points to Change A.
+`git merge origin/main` brings in Change B. Pushing the merge with `git push origin main`
+removes the conflict branch from the remote. Both changes are now on `main`.
 
 ## Folder layout
 
-```
-README.txt                what the folder is, the same text in every version
-v1-{format}/              this version's data; object format: sha1 or sha256
-  objects/pack/           the store: shared objects
-  {checkout ID}.git/      checkout repo: one bare repo per checkout
-```
+![The synced folder holds one repository per checkout and a shared object store. The laptop checkout keeps its own cache under .git/syncfolder/.](layout.svg)
 
-The remote URL names the folder, never a version folder in it.
+`syncfolder::~/sync/project` names the root. Inside `v1-sha1/` (or `v1-sha256/`):
 
-### Versions
+- **`{checkout ID}.git/`** is a bare Git repository with one writer. Its `refs/syncfolder/log`
+  points to a chain of commits, one per push. Its ordinary branches and tags are a
+  [recovery snapshot](../README.md#recovery) of the combined view at its last push, without
+  [conflict refs](#which-refs-does-git-see). The helper reads the log, never the snapshot.
+- **`objects/pack/`** holds the project's Git objects in packs named by content. All checkout
+  repositories use this store through Git's `objects/info/alternates`. Different contents
+  get different names, so checkouts can add packs independently.
 
-Each layout version keeps its data in its own folder `v{n}-{suffix}`:
-`v`, the version number (from 1, without leading zeros), a dash, and a suffix the version defines.
-This naming and `README.txt` never change; everything inside a version folder may change with the next version.
+**Outside the synced folder**, the helper keeps a private bare repository in the Git
+common directory, usually `.git/syncfolder/{checkout ID}/`. Linked worktrees share it.
+This cache holds the last accepted logs and the combined view. Git fetches from it.
+`--status` and `--log` read it without refreshing it.
 
-- A version writes only in its own folder, and `README.txt` if missing.
-- A missing folder reads as an empty remote, with a warning.
-  The first push creates it: the version folder first, then `README.txt`.
-- A helper checks the folder's top level in this order.
-  Only version entries (names starting with `v`, digits and a dash), old markers and `README.txt` count;
-  everything else is ignored.
-  1. A newer version's entry: refused; upgrade git-remote-syncfolder.
-  2. A marker file `git-remote-syncfolder-marker-*` from a release before version folders:
-     refused; push to a new folder to migrate. Its number is unrelated to version numbers.
-  3. A version entry that is not this version's, such as `v0-…`, `v01-…` or a sync tool's conflicted copy,
-     or folders for both object formats: refused, naming them.
-  4. This version's folder: used.
-  5. Only `README.txt`: refused, as the folder may not have synced completely.
-  6. Anything else, even an empty folder: refused.
+### What's in a push log?
 
-### Contents
+A log commit records the push time and checkout (`hostname:path`). Its message has one
+**entry** per changed ref (branch, tag, etc.). For example, with IDs shortened:
 
-Paths in this document are inside `v1-{format}/`.
-
-- A checkout ID is 32 hex characters: a hash of a random seed, the machine and the checkout's Git directory.
-  The seed is stored in the local `remote.{name}.syncfolderid` config.
-  The machine is its machine ID, or else its hostname; the machine ID is never stored or shown.
-  Names of conflict refs (branches, tags, ...) and the helper's messages show only its first eight characters.
-- Objects go into new pack files, each named by its content hash, so packs never conflict.
-- Each checkout repo uses the shared objects via `alternates`.
-- A push writes its pack in `{checkout ID}.git/syncfolder/` first, then moves it to `objects/pack/`.
-  So the store never holds a partial pack.
-
-## Push records
-
-- A checkout repo holds a log: the ref `refs/syncfolder/log`.
-- Each push adds one commit to it, so a push arrives completely or not at all.
-- The commit lists the pushed refs and their new values.
-  Each pushed value of a ref is an entry; a later push can replace it (see Replacing).
-- It also records the push date and the checkout's readable name (`{hostname}:{path}`).
-- The plain branches in a checkout repo are only a snapshot for recovery.
-  The helper does not read them.
-- After each push, the checkout repacks its repo geometrically (`git repack --geometric=2`),
-  so its file count stays bounded.
-
-## Partial sync
-
-The sync tool may deliver a log before its objects.
-The helper accepts a checkout's log only once the objects of its entries that no accepted push replaced are present.
-Objects of replaced entries may be gone (see Garbage collection).
-Until then, it keeps using the last accepted log.
-
-Logs can replace each other's entries, so the helper decides all changed logs together.
-It first tries to accept them all.
-It drops each log that lacks objects of an entry no accepted or still-tried log replaced, keeping its earlier one,
-and repeats until no log drops.
-So the order in which it reads them does not matter.
-
-A folder log whose commits have not all synced yet does not mean the folder was replaced.
-Only a missing log, or a complete one without the cached log, resets the cache.
-If objects of an accepted log go missing, the helper keeps the refs.
-Until they are back, a fetch or a push that needs them, and cannot restore them, fails.
-If a ref's value itself is missing, the failure names the ref.
-
-Since a log is accepted only with these objects, a missing object was deleted, not delayed.
-At worst, another pack holding it is still syncing; restoring it then only adds a duplicate.
-So each push, even a dry run, first checks the values of accepted entries that no push replaced.
-In one commit walk, it also checks the commits below them.
-It puts what its local repo has of the missing objects back as a new pack.
-Objects no checkout has can only come back from the sync tool's version history.
-Until then they block only what needs them: a new log is checked only for its new values,
-and a push excludes only values the store has.
-A fetch warns of these missing values, which it may need, and names both repairs:
-push from a checkout that has them, or restore their packs from the sync tool's version history.
-
-## Online-only files
-
-A sync tool may keep files online-only: listed, but downloaded only when read.
-Offline, the read waits (Dropbox) or fails after a few seconds (iCloud Drive).
-On macOS, File Provider sync tools such as Dropbox and iCloud Drive mark them, and checking the mark downloads nothing.
-Directories can be online-only too, and listing one downloads it.
-So each command first downloads the online-only directories on the way to the folder, top down,
-then the version folder's online-only files and directories by reading or listing them.
-It says so once, before the first download, with how many files and how large, as far as known:
-files in online-only directories are not counted.
-It downloads each at most once per run.
-If one stays online-only, as offline or before another machine has finished uploading it,
-the command stops and names it: Git fails on a pack it cannot read, so nothing else may run.
-Online-only files without the mark, as in Dropbox's older macOS mode, read as empty and count as not synced yet.
-
-## Combining packs
-
-A push writes one pack; after each push, a checkout combines the store's packs to keep their number small.
-`--gc` combines them too, but also drops garbage (see Garbage collection); a push drops none.
-
-- Packs rank by generation (highest first, see below), then by object count (most first), then by name.
-- A pack keeps all its objects; only `--gc` lets a pack older than `{time}` drop its garbage.
-- A pack is covered if each object it keeps is also kept by an earlier-ranked pack that is not older than it;
-  different objects may use different packs.
-  So an object's newest copy never moves into an older pack,
-  and a pack younger than `{time}` keeps protecting a push whose log has not arrived yet.
-  A pack whose objects only older packs also keep stays until a newer pack, such as a merge, covers it;
-  one may never come.
-- A covered pack goes once a cover at least a day old exists for each object it keeps.
-  So of the packs keeping an object, the earliest-ranked one stays, however stale the views were,
-  until `--gc` deletes it as garbage.
-- The day lets a pack this machine wrote upload before the deletions it allows;
-  otherwise, losing the machine in between would lose objects that had already synced everywhere.
-  This is a heuristic, as time offline or asleep counts too.
-  If it fails, the next push of a checkout that has the objects restores them (see Partial sync).
-  `--gc --confirm-uploads-done` skips the day: the user confirms this machine's packs have uploaded;
-  another machine's have anyway.
-  A run deletes before it writes, so its own new pack never covers a deletion in that run.
-- Ages are file modification times, a future one counting as now.
-  A new pack's time is the later of now and its inputs' times, so it is never older than an input.
-  If the sync tool loses modification times, the waits may be wrong,
-  but the earliest-ranked pack keeping an object still stays.
-- Packs are grouped by file size, in powers of 8.
-  A run merges the lowest group with at least eight uncovered packs that may be inputs;
-  with `--gc`, the uncovered packs that drop garbage join it.
-  It writes at most one new pack, holding what these inputs keep.
-  A garbage-dropping pack also leaves out each input's objects that a cover of that input already keeps, to upload less.
-  With the new pack, the inputs are covered at once, so they are not inputs again; they go once it is a day old.
-  If the deletions reach a peer first, it keeps its earlier state or sees objects as not synced yet,
-  until the new pack arrives.
-- Only a complete pack whose whole content hashes to its trailer may cover, be deleted or be an input.
-  Packs still syncing are never touched.
-
-### Generations
-
-A new pack must rank before its inputs to cover them; otherwise they would never go.
-Object count alone cannot ensure it: a garbage-dropping pack can be smaller than an input,
-and a merge can match its largest input.
-
-So packs rank first by generation.
-A generation marker is a tiny blob with the content `git-remote-syncfolder generation {n}` and a newline.
-A pack's generation is the highest `n` for which it holds markers 1 to `n`.
-A new pack holds every marker up to one more than the highest generation in the store,
-unless it holds all its inputs' objects, markers included, and more than any one input.
-Either way, it ranks before its inputs.
-A pack holding all objects of another holds its markers too, so it never ranks later.
-
-## Combining the logs
-
-All checkouts compute the same view, the refs they show, from the same logs.
-
-1. An entry (see Push records) is hidden if a later push replaced it (see below).
-2. An entry is also hidden if another entry's commit contains it.
-   A fast-forward simply wins.
-3. The remaining entries are live.
-   If there is one, it is the ref.
-4. If there are several, the pushes diverged.
-   The newest push keeps the name.
-   Each other one becomes a conflict ref (see Conflict refs), unless it holds the same value.
-   `HEAD` gets none; it just shows the newest.
-
-"Newest" is the push date (by the pushing computer's clock), not the commit date.
-Ties go by checkout ID, then by push ID.
-
-## Replacing
-
-A push replaces the entries it has seen:
-
-- every entry its new value contains;
-- every earlier entry of the same checkout;
-- the shown entry, even on a force push.
-
-Other diverged entries that it does not contain stay live.
-So a push never silently discards someone else's work.
-
-A delete is a push without a value.
-Deleting a conflict ref replaces only its entry.
-
-## Pushing
-
-The helper does not re-implement Git's push rules; Git checks them itself.
-Before sending a push, Git compares it with the values the helper advertises.
-It rejects a non-fast-forward without force, a stale `--force-with-lease`, and a moved tag.
-For that, Git needs the advertised commits locally; without them, it rejects a normal push
-with "fetch first" and passes a forced one on unchecked.
-
-So before advertising, the helper copies the objects of all advertised refs into the local repo.
-It changes no ref, like a fetch that updates nothing.
-The cache stays locked until the push ends, so the advertised values stay valid.
-The names of pushes that lost to a name clash are advertised too, so Git checks pushes to them.
-
-A push reaching the helper has passed Git's checks,
-so an update to a commit not containing the shown one is forced and recorded as such.
-
-The helper only checks what a Git server checks on its side, plus this remote's own rules:
-
-- a branch must hold a commit;
-- a ref without a namespace, like `refs/stash`, can only be deleted;
-- `HEAD` can't be pushed; the helper sets it on the first push;
-- a pushed name must not clash with a shown name (see Conflict refs);
-- a name with a `sync-conflict` part accepts only deletes;
-- `refs/syncfolder/` is reserved.
-
-If one of these rejects a ref, the whole push is rejected.
-
-## Conflict refs
-
-Git can't store some pairs of names together, such as `feature` and `feature/x`, or `Topic` and `topic`.
-The helper treats case variants as clashes on every system, since some checkouts can't store both.
-Like a server, it rejects a push whose name clashes with a shown name, unless the push deletes that name.
-
-Concurrent pushes, and the lost changes a copied checkout pushes again, only meet after syncing.
-A push then loses if pushes diverged (see Combining the logs), or if its name clashes with a newer push's.
-A fetch reports it, and it is shown as a conflict ref:
-its name gets `sync-conflict/{short ID}/` after the namespace, so `refs/heads/main` becomes `refs/heads/sync-conflict/{short ID}/main`.
-`{short ID}` is the first eight characters of the pushing checkout's ID.
-
-- To keep its change, get it where you want it, usually by merging, then delete the conflict ref.
-- Pushes to a name with a `sync-conflict` part (case-insensitive) are rejected, except deletes.
-  This keeps such names free for conflict refs.
-- If a conflict ref still clashes, for example because two checkout IDs start with the same eight characters,
-  it is not shown, with a warning; `--status` lists it.
-
-## Local cache
-
-Each checkout has a private bare repo in `.git/syncfolder/{checkout ID}/`.
-Git fetches from it, not from the folder.
-
-```
-HEAD, refs/…                      the combined view
-refs/syncfolder/logs/{ID}         the last accepted log of each checkout
-refs/syncfolder/self              this checkout's own last log (see Copied checkouts)
-refs/syncfolder/tmp/{ID}          a fetched log until the cache accepts or drops it
+```text
+refs/heads/main updated to 79ba2c1, replaces 533c8ef
+refs/tags/preview deleted, replaces 8415bf2
 ```
 
-If a ref other than `HEAD` can't be stored there, only that ref is skipped, with a warning.
-The cache is locked while a session uses it, so a reset never removes what a transfer reads.
+`79ba2c1` is a **project commit**. `533c8ef` is a **log commit** whose entry for `main`
+this push replaces. Other refs in that log commit are unaffected. Keeping these two
+histories separate lets the helper record a deletion or force push even when the new
+project history no longer contains the old one.
 
-An object in `HEAD`, which a server could not hold, is ignored with a warning, and so is a `HEAD` that points to a branch not shown.
-Without a usable `HEAD`, the cache points it at `main`, or else at the first branch by name; without any branch, it keeps its old target.
+## Fetch: build the remote view
 
-`--status` and `--log` only read the cache: they show the state of the last fetch or push and change nothing.
+1. Lock the local cache and read the tip of each checkout's log.
+2. [Accept complete updates](#which-logs-are-ready) and keep the earlier state for the rest.
+3. [Combine the accepted logs](#which-refs-does-git-see) and write the resulting refs to the cache.
+4. Run `git upload-pack` on the cache, hiding `refs/syncfolder/`. Hold the lock until the
+   transfer ends so another session cannot reset the cache underneath it.
 
-## Copied checkouts
+### Which logs are ready?
 
-A checkout moved or copied to another path or machine gets a new ID at once, before it writes to the folder.
-So each `{checkout ID}.git` keeps a single writer.
+Suppose the laptop receives the desktop's log before the pack containing Change B.
+The laptop warns and still shows Change A as `origin/main`. Once the pack arrives,
+the next fetch shows both branches. An update to several refs in one push appears
+all at once.
 
-A copy at the same path with the same machine ID, such as in a cloned VM, keeps the ID.
-The helper notices when the folder's log does not descend from `refs/syncfolder/self`, its own last log.
-The next push then takes a new ID and pushes the lost changes again.
-This works per ID: changes lost before the checkout's ID changes are not pushed again.
+One log can replace entries in another, so checking logs one at a time could require
+objects that garbage collection has already removed. Instead:
 
-## Garbage collection
+1. Fetch all changed logs into temporary refs. Try every readable update together,
+   using the cached versions for unchanged or unreadable logs.
+2. Cross out replaced entries in this tentative set. For each proposed log, check only
+   values that were not already among the cache's unreplaced tips. Walk their objects,
+   stopping at previously accepted tips that are still present.
+3. If a walk fails, set that log aside and fall back to its cached version, if any.
+   Repeat step 2: an entry that the rejected log replaced may now need its objects again.
+4. When no more logs drop out, save the remaining updates. Each failed round removes at
+   least one candidate, so this finishes regardless of directory order.
 
-Garbage collection (GC) deletes objects no ref needs any more, such as a large file that was force-pushed away.
-It runs only when called, never on its own:
-`git-remote-syncfolder --gc [--expire={time}] [--confirm-uploads-done] [{remote}]`.
-`{time}` uses Git's date format, as in `git prune --expire`; the default is `2.weeks.ago`.
+### Which refs does Git see?
 
-### What is garbage
+1. **Apply replacements.** Cross out every entry named by a replacement, including those
+   named by deletes. Group the remaining values by ref. A delete supplies no value:
+   a concurrent update it never saw survives.
+2. **Prefer fast-forwards.** Hide a commit if another candidate for that ref descends
+   from it. Follow tags to commits for this comparison. Keep an explicit rewrite even
+   if it points back to an ancestor: the rewind was intentional.
+3. **Name the tips.** The newest remaining push gets the original name. Use the pushing
+   machine's clock, not the project commit date or arrival order. Break ties by smaller
+   checkout ID, then smaller log commit ID.
+4. **Expose divergence.** For each other tip whose value differs from the winner's,
+   insert `sync-conflict/{short ID}/` after the namespace, e.g.
+   `refs/heads/sync-conflict/a13e9c02/main`. The short ID is the first eight characters
+   of the checkout ID. `HEAD` gets no conflict ref.
+5. **Resolve name clashes.** Assign names newest first. If `feature` and `feature/x`,
+   or `Topic` and `topic`, meet after sync, give the older one a conflict name even
+   when the values match. If that name also clashes, warn and list it in `--status`.
 
-GC keeps everything reachable from:
+The cache skips refs it cannot store with a warning. `HEAD` must point to a visible
+branch. Otherwise prefer `main`, then the first branch by name. With no branch, leave
+the cache's `HEAD` alone.
 
-1. the accepted entries no push replaced: every view needs them;
-2. the entries a push replaced at or after `{time}`, by the date of the first push that replaced them.
+## Push: publish one log commit
 
-Garbage is what the entries replaced before `{time}` reach, except what GC keeps.
-Objects no accepted entry reaches are never garbage: they may belong to a log that has not synced yet.
+1. **Refresh** the cache as for fetch and [try to repair missing objects](#missing-objects).
+   Keep the cache locked through the push.
+2. **Let Git check the update.** Copy the objects of the advertised push targets into
+   the working repository without moving local refs. Include original names hidden by
+   clashes. Git can now check fast-forwards, tag updates and `--force-with-lease`.
+3. **Prepare the entries.** For each ref, record the new value or deletion and
+   [what it replaces](#which-entries-does-a-push-replace). Mark a commit update that
+   does not contain the shown tip as a rewrite (`force`).
+4. **Check the proposed view.** Reject the whole batch if any update breaks the
+   [push rules](#push-rules). A dry run stops here.
+5. **Write the objects first.** Pack the new history, excluding present tips of
+   unreplaced entries. Stage the pack in `{checkout ID}.git/syncfolder/`, then move it
+   into `objects/pack/`, index last. Discard empty packs.
+6. **Publish the push.** Append one commit to this checkout's log and advance
+   `refs/syncfolder/log`. Update the recovery snapshot as far as possible.
+   [Combine shared packs](#combining-packs), repack the checkout's own log objects
+   with `git repack --geometric=2`, and refresh the cache.
 
-GC starts like a push: it refreshes the cache and repairs what the folder lost (see Partial sync).
-It then stops and names the refs unless the store holds everything the first group reaches:
-a walk cannot see past a missing object, so what lies below it would look like garbage.
-For the second group, GC keeps what the walk can still find.
+### Which entries does a push replace?
 
-Both the kept objects and the garbage come from full walks; excluding the kept values would shorten the walk,
-but Git may then still list objects they reach, such as a file deleted and later added again.
+Start with the entries for this ref that the checkout has seen and that no push has
+already replaced. Replace the winner, this checkout's own entries, and entries hidden
+by fast-forwards. For each other live tip, replace it only if the new value includes it.
 
-### What GC changes
+This explains why a merge clears the example conflict, but a push from a third checkout
+that only builds on Change B leaves Change A available. A push cannot replace
+an entry it hasn't seen.
 
-GC combines the packs with this garbage (see Combining packs); packs younger than `{time}` keep all their objects.
-An old pack with garbage usually has no cover yet, so the first run writes one,
-and a run at least a day later deletes the pack; GC says when.
-To free the space sooner, wait until the sync tool has uploaded the new pack, then run `--gc --confirm-uploads-done`.
-An old pack holding only garbage keeps nothing and goes at once.
+Deleting a conflict ref targets just its entry on the original ref. Use this when the
+change is no longer needed or you kept it another way, such as by cherry-picking.
 
-GC reports what it deleted and what a later run will delete.
-While old and new packs coexist, the folder needs room for both.
+### Push rules
 
-### Why waiting `{time}` is safe
+- A push needs a named remote and matching object format. Branches must point to commits.
+- A push cannot target `HEAD` or create or update a branch named `HEAD`. When the remote
+  has no `HEAD`, prefer the current branch if published, then `main`, then the first
+  branch by name. If the chosen branch was pushed from `HEAD`, leave the choice to
+  the cache's fallback rule.
+- `refs/syncfolder/` is private. A ref without a namespace, such as `refs/stash`,
+  or with a `sync-conflict` path component (case-insensitive) accepts only deletes.
+- A pushed name must fit alongside the other names, including case and path prefixes.
+  A push can free a clashing name by deleting it in the same batch.
 
-GC judges garbage by its own view. An object it deletes could still matter to:
+## Missing objects
 
-- a machine that has not seen the replacing push yet: it still shows that entry as live;
-- a machine that pushed before seeing it: its push leaves out the objects below entries it saw as not replaced;
-- a copied checkout whose log another copy overwrote: the entries its pushes replaced are back
-  until its next push replaces them again (see Copied checkouts).
+When packs are combined, a deletion can arrive before the replacement pack. If objects
+disappear **after acceptance**, the helper keeps the accepted refs. A fetch or push fails
+if a tip it needs is missing; a gap deeper in history can also break a transfer.
 
-All three need a view older than `{time}`, such as a machine offline that long,
-or a clock that is wrong by that much, since push dates come from the pushing computer.
-Even then, nothing is lost while a checkout has the objects: its next push restores them (see Partial sync).
-Until then, other machines show only the logs they can accept.
+1. Before a push (even a dry run) or `--gc`, check the tips of unreplaced entries and
+   walk their commit history.
+2. If a tip or commit is missing, walk the reachable objects again with the working
+   repository available. Pack what it can supply that the store lacks, then refresh.
+3. If the writing machine was lost before uploading its pack, push from a checkout
+   that has the missing history or restore the packs from the sync tool's version history.
 
+## Storage maintenance
+
+Two waits serve different purposes. **Two weeks** by default protects checkouts with
+an older view. **One day** gives a replacement pack time to upload before deletions sync.
+
+### Garbage collection
+
+Only `--gc` discards unreachable project data. `--expire` sets the cutoff (default
+`2.weeks.ago`). An entry's replacement date is the earliest push time that replaced it.
+
+1. Refresh and repair. Stop if the store cannot reach every object needed by unreplaced
+   entries. Otherwise a gap could hide objects that are still in use.
+2. **Keep** everything reachable from those entries, plus what is still reachable from
+   entries first replaced at or after the cutoff.
+3. **Collect** everything reachable from entries first replaced before the cutoff,
+   minus the keep set. Walk both sets in full: a file removed and later restored
+   can occur in both. Objects neither walk sees may belong to a push still syncing.
+4. Combine packs, dropping garbage only from packs older than the cutoff. An old pack
+   containing only garbage can go immediately.
+
+**Why can GC take two runs?** A pack is a single file. Here, commits A and B share
+a pack, but only B is garbage. Compare the history on the left with the packs on the right.
+
+![After the two-week grace period, GC copies A into a new pack. A day later, another run deletes the old pack, leaving A and C.](gc.gif)
+
+A machine offline beyond the cutoff, a skewed clock or a copied checkout can leave a
+machine relying on objects another has collected. Its next push can restore missing
+history from its local repository.
+
+### Combining packs
+
+Push and `--gc` use the same algorithm. A normal push keeps every object. Only complete
+packs whose contents match their checksum can cover another pack, be merged or be deleted.
+
+1. **Rank** packs by highest generation, then most objects, then name.
+2. **Find redundant packs.** A pack is *covered* if every object it must keep is also
+   kept by a higher-ranked pack at least as new. Different objects can have different
+   covers. Ranking prevents two machines from each deleting the other's last copy.
+3. **Delete** a covered pack only when each retained object has a cover at least a day
+   old. This one-day wait is a heuristic: it gives the sync tool time to upload the
+   covering packs. `--gc --confirm-uploads-done` skips the wait for existing packs.
+4. **Choose inputs.** Group uncovered packs by file size in powers of eight. Take the
+   smallest size group with at least eight eligible packs. For GC, also take uncovered
+   packs that can drop garbage.
+5. **Write at most one pack.** Merge what the inputs keep. When dropping garbage, omit
+   objects already covered for their input. Only a later run can use the new pack
+   to delete its inputs, even with `--confirm-uploads-done`.
+
+**Generation** lets a smaller GC output outrank its inputs. A pack's generation is the
+largest `n` for which it contains marker blobs 1 through `n`, each holding
+`git-remote-syncfolder generation {number}` and a newline. A merge that contains all
+inputs and more objects than any single input already outranks them. Otherwise write
+markers through one above the highest generation at the start of the run.
+
+**Age** uses file modification times, counting future times as now. A merge takes the
+later of now and its inputs' times. The one-day wait is an estimate: a sleeping machine
+or a sync tool that changes timestamps can defeat it.
+
+## Folder and checkout identity
+
+### Opening a folder
+
+1. On macOS, download marked online-only directories along the path to the root
+   before listing them.
+2. Treat a missing root as an empty remote and warn. The first push creates the
+   version directory before writing the common `README.txt`.
+3. In an existing root, look for `v{number}-` entries, `git-remote-syncfolder-marker-*`
+   and `README.txt`. Ignore unrelated files. A newer version requires an upgrade;
+   a legacy marker requires migrating by pushing to a new folder.
+4. Require exactly one supported version directory. Reject mixed formats, malformed
+   version entries such as `v01-sha1`, and conflicted copies. A lone `README.txt`
+   may indicate incomplete sync. An existing empty folder is not a remote.
+5. On macOS, download marked online-only files and directories in the version folder.
+
+The helper announces the wait once and stops if a marked placeholder remains.
+Unmarked empty placeholders look like files that have not synced yet.
+
+### Resetting the cache
+
+The cache tracks accepted logs under `refs/syncfolder/logs/{ID}` and candidates under
+`refs/syncfolder/tmp/{ID}`. Reset it if the synced folder root or this checkout's previously
+recorded repository disappears, or if the object format changes.
+
+For a peer, reset if a complete log no longer contains the accepted tip. If the log
+ref itself is missing, first check whether the peer repository still holds that tip.
+Keep the cache if it does, or if a log's commits are still arriving.
+
+### Copied checkouts
+
+1. Derive the 32-hex-digit checkout ID from a local random seed
+   (`remote.{name}.syncfolderid`), the machine ID (or hostname) and the absolute Git
+   common directory. Moving to another path or machine normally changes the ID.
+2. A cloned VM can keep the same ID. Compare this checkout's accepted log with its
+   last known tip, `refs/syncfolder/self`. If the log no longer descends from that
+   tip, another copy has written under the same ID.
+3. On the next push, take a new ID and replay the latest lost change for each ref
+   not in the new push. This check only covers history under the current ID.

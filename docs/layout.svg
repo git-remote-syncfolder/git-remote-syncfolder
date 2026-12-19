@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="960" height="896" viewBox="0 0 960 896" role="img" aria-labelledby="title description"
+     font-family="Helvetica Neue, Arial, sans-serif" font-size="21" fill="#f2f2f3">
+  <title id="title">The synced folder and the laptop checkout</title>
+  <desc id="description">The synced folder holds a bare repository per checkout and a shared
+    object store. Outside it, the laptop checkout has a private cache under .git/syncfolder
+    with the same checkout ID as its synced repository. The cache holds accepted push logs
+    and the combined branches and tags. IDs are shortened.</desc>
+  <defs>
+    <path id="folder" d="M-13-9h10l4 4h12V10h-26Z" fill="#868991" stroke="#bcbec4"
+          stroke-width="2" stroke-linejoin="round"/>
+    <path id="file" d="M-9-12H3l6 6v18H-9Z M2-12v7h7 M-4 0h8m-8 5h6"
+          stroke="#bcbec4" stroke-width="2" stroke-linejoin="round" fill="none"/>
+    <path id="open" d="M-6-3l6 6 6-6" stroke="#bcbec4" stroke-width="2.5"
+          stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <g id="root">
+      <path d="M0 16Q0 0 16 0H944Q960 0 960 16V64H0Z" fill="#2c2e32"/>
+      <path d="M0 64H960" stroke="#404247" stroke-width="1.5"/>
+      <use xlink:href="#open" x="28" y="32"/>
+      <use xlink:href="#folder" x="58" y="32"/>
+    </g>
+  </defs>
+
+  <rect width="960" height="544" rx="16" fill="#161719"/>
+  <use xlink:href="#root"/>
+  <path d="M0 116H960v52H0Z M0 220H960v52H0Z M0 324H960v52H0Z M0 428H960v52H0Z" fill="#1f2023"/>
+  <path d="M460 0V544" stroke="#404247" stroke-width="1.5"/>
+
+  <g font-family="Menlo, Consolas, monospace">
+    <path d="M28 49V142h17 M28 90h43 M60 158V506h17 M60 194h17 M60 454h17
+             M92 210V402h43 M92 246h43 M92 298h43 M92 350h43"
+          stroke="#505258" stroke-width="2" fill="none"/>
+    <text x="86" y="40" font-size="24" font-weight="bold">~/sync/project/</text>
+
+    <use xlink:href="#file" x="90" y="90"/>
+    <text x="118" y="97">README.txt</text>
+    <use xlink:href="#open" x="60" y="142"/>
+    <use xlink:href="#folder" x="90" y="142"/>
+    <text x="118" y="149" font-weight="bold">v1-sha1/</text>
+
+    <use xlink:href="#open" x="92" y="194"/>
+    <use xlink:href="#folder" x="122" y="194"/>
+    <text x="150" y="201" fill="#88baff" font-weight="bold">a13e9c02….git/</text>
+    <use xlink:href="#file" x="154" y="246"/>
+    <text x="182" y="253">refs/syncfolder/log</text>
+    <use xlink:href="#folder" x="154" y="298"/>
+    <text x="182" y="305">refs/heads/</text>
+    <use xlink:href="#folder" x="154" y="350"/>
+    <text x="182" y="357">refs/tags/</text>
+    <use xlink:href="#file" x="154" y="402"/>
+    <text x="182" y="409" font-size="19">objects/info/alternates</text>
+
+    <use xlink:href="#open" transform="translate(92 454) rotate(-90)"/>
+    <use xlink:href="#folder" x="122" y="454"/>
+    <text x="150" y="461" fill="#ffb47b" font-weight="bold">b721c3f0….git/</text>
+    <use xlink:href="#open" transform="translate(92 506) rotate(-90)"/>
+    <use xlink:href="#folder" x="122" y="506"/>
+    <text x="150" y="513" font-weight="bold">objects/pack/</text>
+  </g>
+
+  <g transform="translate(486 0)" fill="#d2d3d7">
+    <text y="39" font-weight="bold" fill="#f2f2f3">Synced folder in the remote URL</text>
+    <text y="97">Identifies the folder as a Git remote</text>
+    <text y="149">Layout version 1, SHA-1 objects</text>
+    <text y="201"><tspan fill="#88baff" font-weight="bold">Laptop</tspan> · its own bare Git repository</text>
+    <text y="253">Push log · one commit per push</text>
+    <text y="305">Branch snapshot for recovery</text>
+    <text y="357">Tag snapshot for recovery</text>
+    <text y="409">Points Git to the shared object store</text>
+    <text y="461"><tspan fill="#ffb47b" font-weight="bold">Desktop</tspan> · same layout, separate push log</text>
+    <text y="513" font-weight="bold" fill="#f2f2f3">Git objects shared by all checkouts</text>
+  </g>
+
+  <g transform="translate(0 560)">
+    <rect width="960" height="336" rx="16" fill="#161719"/>
+    <use xlink:href="#root"/>
+    <path d="M0 116H960v52H0Z M0 220H960v52H0Z" fill="#1f2023"/>
+    <path d="M460 0V336" stroke="#404247" stroke-width="1.5"/>
+
+    <g font-family="Menlo, Consolas, monospace">
+      <path d="M28 49V90h17 M60 106V142h17 M92 158V298h43 M92 194h43 M92 246h43"
+            stroke="#505258" stroke-width="2" fill="none"/>
+      <text x="86" y="40" font-size="24" font-weight="bold">~/checkouts/project/</text>
+      <use xlink:href="#open" x="60" y="90"/>
+      <use xlink:href="#folder" x="90" y="90"/>
+      <text x="118" y="97" font-weight="bold">.git/</text>
+      <use xlink:href="#open" x="92" y="142"/>
+      <use xlink:href="#folder" x="122" y="142"/>
+      <text x="150" y="149" font-weight="bold">syncfolder/<tspan fill="#88baff">a13e9c02…/</tspan></text>
+      <use xlink:href="#folder" x="154" y="194"/>
+      <text x="182" y="201">refs/syncfolder/logs/</text>
+      <use xlink:href="#folder" x="154" y="246"/>
+      <text x="182" y="253">refs/heads/</text>
+      <use xlink:href="#folder" x="154" y="298"/>
+      <text x="182" y="305">refs/tags/</text>
+    </g>
+
+    <g transform="translate(486 0)" fill="#d2d3d7">
+      <text y="39" font-weight="bold" fill="#f2f2f3"><tspan fill="#88baff">Laptop</tspan> · local checkout (not synced)</text>
+      <text y="97">Local Git repository</text>
+      <text y="149">Git fetches from this bare cache repo</text>
+      <text y="201">Last accepted log for each checkout</text>
+      <text y="253">Combined branches, including conflicts</text>
+      <text y="305">Combined tags, including conflicts</text>
+    </g>
+  </g>
+</svg>

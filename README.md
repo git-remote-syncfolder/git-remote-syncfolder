@@ -11,17 +11,25 @@ Experimental
 In a synced folder, an ordinary bare repository usually works, but the following problems can
 occur:
 
-- **Concurrent pushes:** the file that represents the branch can conflict. Whether
-  the other version stays visible to Git depends on how the sync tool names it.
+- **Silent loss of a push:** machines A and B both push to `main` successfully. Before
+  sync, `git gc` in A's copy of the bare repository moves `main` into `packed-refs`.
+  After sync, Git prefers B's `refs/heads/main`. A fresh clone misses A's change, with
+  no conflict copy to warn you. A later `git gc` can delete the unreachable commit.
+- **Conflicting branch files:** if both machines update the same file, the sync tool may
+  rename one copy in a way that hides it from Git.
 - **Half-synced files:** a branch can point to commits that have not arrived yet, and Git fails
   with missing-object errors until they do.
 
-`git-remote-syncfolder` is a Git remote helper that does not depend on how the sync tool handles
-conflicting copies: every checkout writes only its own files, so no copy is ever made, and when
-pushes diverge, the newest keeps the branch name and the others appear as
-`sync-conflict/{short checkout ID}/{branch}`.
-It also uses a checkout's state only once the objects its branches and tags need have arrived, so no
-branch points at missing objects.
+## How git-remote-syncfolder works
+
+`git-remote-syncfolder` gives each checkout its own push log. Even when two machines
+push to `main`, they write separate files. The helper reads both logs to decide what Git sees.
+
+When pushes diverge, the newest push (by the pusher's clock) keeps the branch name.
+The others appear as `sync-conflict/{short checkout ID}/{branch}`.
+If a log arrives before its objects, the helper keeps the last complete version until they arrive.
+
+![Two machines push changes A and B to main before the folder syncs. Pushing a merge clears the conflict branch and keeps both changes on main.](docs/two-pushes.gif)
 
 For more details, see [Design](docs/design.md).
 
@@ -55,9 +63,10 @@ Then use Git as usual: `git fetch`, `git pull` and `git push`.
 
 ### Direct commands
 
-You can also run the helper yourself, in a checkout.
+You can also run the helper directly.
 This is optional and not required for regular usage.
 
+Commands that take a remote name have to be run in a checkout.
 If the checkout has no unique syncfolder remote, name it explicitly.
 
 #### Help
@@ -111,8 +120,9 @@ packs.
   server; names that differ only in case clash too, on every system. Clashing pushes that meet only
   after syncing turn the older one into `sync-conflict/{short checkout ID}/{name}` too, even if both
   hold the same value.
-- A fetch or push reports conflict refs, and `--status` lists them all. To keep a conflict ref's change,
-  get it where you want it, usually by merging, then delete the conflict ref.
+- A fetch or push reports conflict refs, and `--status` lists them all. Pushing a merge that
+  includes both tips to the original branch clears the conflict. If you keep the change another
+  way, such as by cherry-picking, you can delete the conflict ref yourself.
 - A ref whose name has a `sync-conflict` part (case-insensitive) can only be deleted.
 
 ### Online-only files (placeholders)
