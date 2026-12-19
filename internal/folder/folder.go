@@ -269,11 +269,11 @@ func (f Folder) InitCheckout(id, format string) error {
 // Git can rebuild reverse indexes in memory instead of syncing a third file per pack.
 const noReverseIndex = "pack.writeReverseIndex=false"
 
-// RepackCheckout rolls the checkout repo's loose objects and packs into a
-// geometric series, using only its own objects and no bitmaps.
-func (f Folder) RepackCheckout(id string) error {
-	_, err := git.Bare(f.Path(id+".git")).Run("-c", noReverseIndex,
-		"repack", "--geometric=2", "-d", "-l", "-q", "--no-write-bitmap-index")
+// Repack rolls g's loose objects and packs into a geometric series, using only
+// its own objects, with no bitmaps or server info.
+func Repack(g git.Repo) error {
+	_, err := g.Run("-c", noReverseIndex,
+		"repack", "--geometric=2", "-d", "-l", "-n", "-q", "--no-write-bitmap-index")
 	return err
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -22,6 +23,10 @@ import (
 
 // logsPrefix holds the cache's copy of each checkout's last complete log, by checkout ID.
 const logsPrefix = "refs/syncfolder/logs/"
+
+// packLimit is Git's default gc.autoPackLimit: a fetch that leaves the cache
+// with more packs rolls them into a geometric series.
+const packLimit = 50
 
 // cache is the private bare repo with the last complete log of each checkout
 // and the combined view; it is locked while open.
@@ -265,6 +270,9 @@ func (c *cache) refresh() (*state, error) {
 		}
 	}
 	defer c.dropRefs(tmp)
+	if c.self != "" && len(candidates) > 0 {
+		c.rollUp()
+	}
 	accepted, err := c.acceptAll(logs, candidates)
 	if err != nil {
 		return nil, err
@@ -290,6 +298,17 @@ func (c *cache) refresh() (*state, error) {
 	}
 	st.missing, err = c.missing(st.view)
 	return st, err
+}
+
+// Each fetched log can add a pack. Repack only the cache's own objects.
+func (c *cache) rollUp() {
+	packs, err := fs.Glob(os.DirFS(c.dir), "objects/pack/*.pack")
+	if err != nil || len(packs) <= packLimit {
+		return
+	}
+	if err := folder.Repack(c.Repo); err != nil {
+		c.warn("repacking the cache failed: %v", err)
+	}
 }
 
 // dropRefs deletes refs, such as the tmp refs a killed fetch left behind.

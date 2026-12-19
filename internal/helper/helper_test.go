@@ -3,6 +3,7 @@ package helper
 import (
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -281,15 +282,144 @@ func TestPushesKeepCheckoutRepoSmall(t *testing.T) {
 			if bitmaps, err := filepath.Glob(filepath.Join(own, "objects", "pack", "*.bitmap")); err != nil || len(bitmaps) != 0 {
 				t.Errorf("checkout packs have bitmaps: %v, %v", bitmaps, err)
 			}
-			packs, err := filepath.Glob(filepath.Join(own, "objects", "pack", "*.pack"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(packs) > 10 {
-				t.Errorf("%d packs after %d pushes, want at most 10", len(packs), pushes)
+			checkNoServerInfo(t, own)
+			if n := packCount(t, own); n > 10 {
+				t.Errorf("%d packs after %d pushes, want at most 10", n, pushes)
 			}
 		})
 	}
+}
+
+func checkNoServerInfo(t *testing.T, dir string) {
+	t.Helper()
+	for _, p := range []string{"info/refs", "objects/info/packs"} {
+		if _, err := os.Stat(filepath.Join(dir, p)); !os.IsNotExist(err) {
+			t.Errorf("expected no %s in %s, stat error: %v", p, dir, err)
+		}
+	}
+}
+
+func packCount(t *testing.T, dir string) int {
+	t.Helper()
+	packs, err := fs.Glob(os.DirFS(dir), "objects/pack/*.pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(packs)
+}
+
+// seedPacks adds n packs of one new blob each to the cache at dir and returns
+// the blobs, as if n logs had been fetched.
+func seedPacks(t *testing.T, dir string, n int) []string {
+	t.Helper()
+	g := git.Bare(dir)
+	var blobs []string
+	for i := range n {
+		blob, err := g.Pipe(fmt.Sprintf("seed %d\n", i), "hash-object", "-w", "--stdin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.Pipe(blob+"\n", "pack-objects", "-q", filepath.Join(dir, "objects", "pack", "pack")); err != nil {
+			t.Fatal(err)
+		}
+		blobs = append(blobs, blob)
+	}
+	if _, err := g.Run("prune-packed"); err != nil {
+		t.Fatal(err)
+	}
+	return blobs
+}
+
+// A fetch past the limit repacks only local objects, even during partial sync.
+func TestCacheRollsUpFetchedPacks(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing=%v", missing), func(t *testing.T) {
+			t.Parallel()
+			root := isolate(t)
+			f := filepath.Join(root, "folder")
+			a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
+			x := a.commit("x")
+			a.mustPush(branch("main"))
+			b.list()
+			dir := filepath.Join(b.dir, ".git", "syncfolder", b.id())
+			blobs := seedPacks(t, dir, packLimit-1-packCount(t, dir))
+
+			y := a.commit("y")
+			a.mustPush(branch("main"))
+			expectRefs(t, b.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y})
+			if n := packCount(t, dir); n != packLimit {
+				t.Fatalf("%d packs at the limit, want %d", n, packLimit)
+			}
+
+			z := a.commit("z")
+			a.mustPush(branch("main"))
+			want := z
+			if missing {
+				want = y
+				if err := os.Rename(dataFolder(t, f).Path("objects"), filepath.Join(root, "aside")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var buf strings.Builder
+			b.stderr = &buf
+			h := b.session()
+			defer h.close()
+			if err := h.refresh(); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(buf.String(), "repack") {
+				t.Fatalf("refresh warned: %q", buf.String())
+			}
+			if got := gitIn(t, root, "--git-dir="+dir, "rev-parse", "refs/heads/main"); got != want {
+				t.Fatalf("cached main = %s, want %s", got, want)
+			}
+			if n := packCount(t, dir); n >= 10 {
+				t.Fatalf("%d packs after a fetch beyond the limit, want fewer than 10", n)
+			}
+			packed := packedObjects(t, dir)
+			for _, blob := range blobs {
+				if !packed[blob] {
+					t.Fatalf("repack lost object %s", blob)
+				}
+			}
+			if packed[x] || packed[y] || packed[z] {
+				t.Fatal("repack copied the store's objects into the cache")
+			}
+			checkNoServerInfo(t, dir)
+		})
+	}
+}
+
+// TestCacheRepackFailureOnlyWarns: a fetch whose cache cannot be repacked
+// still succeeds.
+func TestCacheRepackFailureOnlyWarns(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	b := newCheckout(t, filepath.Join(root, "b[1]"), f)
+	a.commit("x")
+	a.mustPush(branch("main"))
+	b.list()
+	dir := filepath.Join(b.dir, ".git", "syncfolder", b.id())
+	seedPacks(t, dir, packLimit)
+	b.list()
+	if n := packCount(t, dir); n <= packLimit {
+		t.Fatalf("up-to-date fetch repacked the cache: %d packs", n)
+	}
+	// Only repack reads this invalid boolean.
+	gitIn(t, root, "--git-dir="+dir, "config", "repack.packKeptObjects", "invalid")
+
+	y := a.commit("y")
+	a.mustPush(branch("main"))
+	var buf strings.Builder
+	b.stderr = &buf
+	got := b.list()
+	if !strings.Contains(buf.String(), "repacking the cache failed") {
+		t.Fatalf("no repack warning: %q", buf.String())
+	}
+	expectRefs(t, got, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y})
 }
 
 // TestCompactCheckoutPacksOldLooseRecords: the maintenance after a push packs
