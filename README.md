@@ -1,3 +1,5 @@
+![](docs/logo.svg)
+
 # git-remote-syncfolder
 
 Use a synced folder as a Git remote.
