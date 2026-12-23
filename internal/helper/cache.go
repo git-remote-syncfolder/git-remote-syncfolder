@@ -49,14 +49,16 @@ type logCandidate struct {
 }
 
 // state is a refreshed cache: all accepted events, their view, the folder tip
-// of the own log, whether this checkout was copied, and, by ref, a line for
+// of the own log, whether this checkout was copied, the checkouts kept at their
+// accepted log because Git cannot read the folder's, and, by ref, a line for
 // each push target whose object has not synced yet.
 type state struct {
-	events  []eventlog.Event
-	view    eventlog.View
-	ownTip  string
-	split   bool
-	missing map[eventlog.RefName]string
+	events     []eventlog.Event
+	view       eventlog.View
+	ownTip     string
+	split      bool
+	unreadable []string
+	missing    map[eventlog.RefName]string
 }
 
 // lostHint follows the refs whose objects have not synced yet: if a machine is
@@ -163,8 +165,9 @@ func (c *cache) ownRefs() (cacheRefs, error) {
 // stale reports whether the folder's logs no longer contain the cache's, so
 // the folder was replaced and the cache's refs may name objects that are gone;
 // an incomplete folder log is not stale. folder maps each checkout ID to its
-// log tip in the folder.
-func (c *cache) stale(own cacheRefs, folder map[string]string) bool {
+// log tip in the folder, unreadable those whose tip Git could not read: they
+// tell nothing.
+func (c *cache) stale(own cacheRefs, folder map[string]string, unreadable map[string]error) bool {
 	tips := maps.Clone(own.logs)
 	if own.self != "" {
 		tips[c.self] = own.self
@@ -177,7 +180,7 @@ func (c *cache) stale(own cacheRefs, folder map[string]string) bool {
 			}
 			continue
 		}
-		if folder[id] != tip && c.replaced(id, tip, folder[id]) {
+		if unreadable[id] == nil && folder[id] != tip && c.replaced(id, tip, folder[id]) {
 			return true
 		}
 	}
@@ -224,7 +227,7 @@ func (c *cache) refresh() (*state, error) {
 	for _, id := range ids {
 		folderTips[id], tipErrs[id] = c.f.Repo(id).Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/log")
 	}
-	if format == "" || c.stale(own, folderTips) {
+	if format == "" || c.stale(own, folderTips, tipErrs) {
 		objFormat, err := c.Run("rev-parse", "--show-object-format")
 		if err != nil {
 			return nil, err
@@ -266,6 +269,9 @@ func (c *cache) refresh() (*state, error) {
 			tmp = append(tmp, "refs/syncfolder/tmp/"+id)
 		}
 		if err != nil {
+			if tips[id] != "" {
+				st.unreadable = append(st.unreadable, id)
+			}
 			c.warn("keeping the earlier state of checkout %s: %v", eventlog.ShortID(id), err)
 		}
 	}

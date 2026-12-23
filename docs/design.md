@@ -129,9 +129,10 @@ the cache's `HEAD` alone.
    does not contain the shown tip as a rewrite (`force`).
 4. **Check the proposed view.** Reject the whole batch if any update breaks the
    [push rules](#push-rules). A dry run stops here.
-5. **Write the objects first.** Pack the new history, excluding present tips of
-   unreplaced entries. Stage the pack in `{checkout ID}.git/syncfolder/`, then move it
-   into `objects/pack/`, index last. Discard empty packs.
+5. **Write the objects first.** Stop if Git cannot read this checkout's log ref.
+   Pack the new history, excluding present tips of unreplaced entries. Stage the pack in
+   `{checkout ID}.git/syncfolder/`, then move it into `objects/pack/`, index last.
+   Discard empty packs.
 6. **Publish the push.** Append one commit to this checkout's log and advance
    `refs/syncfolder/log`. Update the recovery snapshot as far as possible.
    [Combine shared packs](#combining-packs), repack the checkout's own log objects
@@ -186,7 +187,8 @@ Only `--gc` discards unreachable project data. `--expire` sets the cutoff (defau
 `2.weeks.ago`). An entry's replacement date is the earliest push time that replaced it.
 
 1. Refresh and repair. Stop if the store cannot reach every object needed by unreplaced
-   entries. Otherwise a gap could hide objects that are still in use.
+   entries, or if Git cannot read the log of an accepted checkout. Otherwise a gap could
+   hide objects that are still in use.
 2. **Keep** everything reachable from those entries, plus what is still reachable from
    entries first replaced at or after the cutoff.
 3. **Collect** everything reachable from entries first replaced before the cutoff,
@@ -260,7 +262,8 @@ recorded repository disappears, or if the object format changes.
 
 For a peer, reset if a complete log no longer contains the accepted tip. If the log
 ref itself is missing, first check whether the peer repository still holds that tip.
-Keep the cache if it does, or if a log's commits are still arriving.
+Keep the cache if it does, if a log's commits are still arriving, or if Git cannot
+read the peer's refs.
 
 ### Copied checkouts
 

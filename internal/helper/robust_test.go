@@ -101,6 +101,79 @@ func TestRobustMissingObjectsKeepView(t *testing.T) {
 	expectRefs(t, b.list(), want)
 }
 
+// TestRobustUnreadableRefsKeepState: Git reads no ref of a repo with a
+// half-synced packed-refs. A peer's keeps its accepted log; the own one blocks
+// pushes, not fetches. Both recover once the file is whole.
+func TestRobustUnreadableRefsKeepState(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	b.list()
+	y := b.commit("y")
+	gitIn(t, b.dir, "branch", "feature")
+	b.mustPush(branch("feature"))
+	want := map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x, "refs/heads/feature": y}
+	expectRefs(t, b.list(), want)
+	z := a.commit("z")
+	a.mustPush(branch("main"))
+
+	damage := func(c checkout) string {
+		name := dataFolder(t, f).Path(c.id()+".git", "packed-refs")
+		if err := os.WriteFile(name, []byte("deadb"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	var buf strings.Builder
+	b.stderr = &buf
+	peer := damage(a)
+	expectRefs(t, b.list(), want)
+	if !strings.Contains(buf.String(), "keeping the earlier state of checkout "+eventlog.ShortID(a.id())) {
+		t.Fatalf("no warning about the unreadable peer: %q", buf.String())
+	}
+	if err := os.Remove(peer); err != nil {
+		t.Fatal(err)
+	}
+	want["refs/heads/main"] = z
+	expectRefs(t, b.list(), want)
+
+	own := damage(b)
+	expectRefs(t, b.list(), want)
+	gitIn(t, b.dir, "branch", "other")
+	if err := b.push(branch("other")); err == nil || !strings.Contains(err.Error(), "cannot read this checkout's log") {
+		t.Fatalf("push with an unreadable own log: %v", err)
+	}
+	if err := os.Remove(own); err != nil {
+		t.Fatal(err)
+	}
+	expectRefs(t, b.list(), want)
+	b.mustPush(branch("other"))
+	want["refs/heads/other"] = y
+	expectRefs(t, a.list(), want)
+}
+
+// TestRobustInterruptedInitRecovers: a first push that died while creating the
+// checkout repo does not block the next one.
+func TestRobustInterruptedInitRecovers(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	b.list()
+	if err := os.Mkdir(dataFolder(t, f).Path(b.id()+".git"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, b.dir, "fetch", "-q", a.dir, "main")
+	gitIn(t, b.dir, "branch", "feature", x)
+	b.mustPush(branch("feature"))
+	expectRefs(t, a.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x, "refs/heads/feature": x})
+}
+
 // TestFirstPushHeadReplacesOwnHead: the HEAD a push sets replaces the
 // checkout's earlier HEAD entries like any pushed ref, so a same-second tie
 // cannot let the old HEAD win.

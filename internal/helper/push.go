@@ -364,6 +364,12 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, pos
 	if err := folder.RemoveLocks(own); err != nil {
 		return err
 	}
+	if ownTip == "" {
+		// An unreadable log looks like none; only a repo just created has none.
+		if _, err := h.f.Repo(h.self).Run("for-each-ref", "refs/syncfolder/log"); err != nil {
+			return fmt.Errorf("cannot read this checkout's log in the folder; the sync may be incomplete: %w", err)
+		}
+	}
 	// The pack skips only what the store has, so it never relies on lost objects.
 	have, err := present(h.c.Repo, kept(h.st.events))
 	if err != nil {

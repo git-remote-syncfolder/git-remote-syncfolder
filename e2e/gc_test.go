@@ -202,6 +202,44 @@ func TestGCRefusesIncompleteKeptObjects(t *testing.T) {
 	}
 }
 
+// TestGCRefusesUnreadablePeer: a peer's log that Git cannot read may restore
+// what its accepted state deleted, so GC deletes nothing until it can.
+func TestGCRefusesUnreadablePeer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.machine("a"), w.machine("b")
+	b.folder = a.folder
+	a.init(w, sha1)
+	b.init(w, sha1)
+	x := w.pushCommit(a, "x")
+	blob := w.pushBigAway(a, x)
+	big := w.revParse(a.work, "HEAD@{1}")
+	w.git(b.work, "fetch", "origin")
+	w.git(a.work, "push", "origin", big+":refs/heads/restored")
+	time.Sleep(1100 * time.Millisecond)
+
+	packed := dataPath(t, a.folder, w.id(a)+".git", "packed-refs")
+	// Git fails on the first when reading the log's tip, on the second only when
+	// fetching the log.
+	line := x + " refs/heads/"
+	for _, content := range []string{"deadb", "# pack-refs with: peeled fully-peeled sorted \n" + line + "a\ndeadb\n" + line + "c\n"} {
+		w.write(packed, content)
+		out, err := w.gc(b, "--expire=now", "--confirm-uploads-done")
+		if err == nil || !strings.Contains(out, "cannot read the log of checkout "+shortID(w.id(a))) {
+			t.Fatalf("gc with a peer's packed-refs %q: %v\n%s", content, err, out)
+		}
+	}
+	if err := os.Remove(packed); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		w.mustGC(b, "--expire=now", "--confirm-uploads-done")
+	}
+	if !w.storeHas(b, b.folder, blob) {
+		t.Fatal("gc deleted a restored blob")
+	}
+}
+
 // TestGCAcceptReplacedLogs: after GC deletes replaced commits, a fresh cache
 // still accepts both logs, whatever order it reads them in.
 func TestGCAcceptReplacedLogs(t *testing.T) {

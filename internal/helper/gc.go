@@ -72,6 +72,10 @@ func GC(args []string) error {
 	if err := h.repair(); err != nil {
 		return fmt.Errorf("restoring lost objects failed: %w", err)
 	}
+	if ids := h.st.unreadable; len(ids) > 0 {
+		// Its newer pushes may need what its accepted ones deleted.
+		return fmt.Errorf("cannot read the log of checkout %s in the folder; the sync may be incomplete, try again later", eventlog.ShortID(ids[0]))
+	}
 	keep, before, err := h.gcGroups(cutoff)
 	if err != nil {
 		return err
