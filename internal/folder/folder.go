@@ -277,10 +277,42 @@ func Repack(g git.Repo) error {
 	return err
 }
 
-// RemoveLocks deletes stale *.lock files left by a crash in a repo.
+// packRefsAt is how many loose refs PackRefs packs: each pack rewrites the whole
+// packed-refs file, which then syncs again.
+const packRefsAt = 16
+
+// PackRefs packs the snapshot refs of g, the repo at dir, once packRefsAt are
+// loose, to sync fewer files. The log ref stays loose, so that files synced out
+// of order never hide it; Git itself never packs per-worktree refs.
+func PackRefs(g git.Repo, dir string) error {
+	loose := 0
+	err := fs.WalkDir(os.DirFS(dir), "refs", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			loose++
+			return nil
+		}
+		switch path {
+		case "refs/syncfolder", "refs/bisect", "refs/worktree", "refs/rewritten":
+			return fs.SkipDir
+		}
+		return nil
+	})
+	if err != nil || loose < packRefsAt {
+		return err
+	}
+	_, err = g.Run("pack-refs", "--all", "--exclude=refs/syncfolder/*")
+	return err
+}
+
+// RemoveLocks deletes stale *.lock files and the packed-refs.new left by a
+// crash in a repo; Git fails while they exist.
 func RemoveLocks(dir string) error {
+	packedNew := filepath.Join(dir, "packed-refs.new")
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".lock") {
+		if err == nil && !d.IsDir() && (strings.HasSuffix(path, ".lock") || path == packedNew) {
 			err = os.Remove(path)
 		}
 		return err

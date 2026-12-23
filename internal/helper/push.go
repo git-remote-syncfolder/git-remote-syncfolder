@@ -274,6 +274,9 @@ func (h *helper) record(c git.Repo, format, ownTip, seed string, ev eventlog.Eve
 	if err := folder.Repack(h.f.Repo(h.self)); err != nil {
 		h.warn("push recorded, but repacking the checkout failed: %v", err)
 	}
+	if err := folder.PackRefs(h.f.Repo(h.self), h.f.Path(h.self+".git")); err != nil {
+		h.warn("push recorded, but packing the checkout's refs failed: %v", err)
+	}
 	if err := h.refresh(); err != nil {
 		h.warn("push recorded, but refreshing the cache failed: %v", err)
 	} else {

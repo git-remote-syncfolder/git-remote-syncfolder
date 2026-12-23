@@ -2,6 +2,7 @@ package folder
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -231,16 +232,56 @@ func TestInitCheckoutRewritesAlternates(t *testing.T) {
 	}
 }
 
+// TestPackRefs: refs are packed from packRefsAt loose ones on, not counting the
+// log and Git's per-worktree refs, which always stay loose.
+func TestPackRefs(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "repo.git")
+	g := git.Bare(dir)
+	run := func(stdin string, args ...string) string {
+		t.Helper()
+		out, err := g.Pipe(stdin, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	run("", "init", "-q", "--bare", "--template=")
+	blob := run("x", "hash-object", "-w", "--stdin")
+	alwaysLoose := []string{"refs/syncfolder/log", "refs/bisect/bad", "refs/worktree/x", "refs/rewritten/x"}
+	for _, ref := range alwaysLoose {
+		run("", "update-ref", ref, blob)
+	}
+	for i := 1; i <= packRefsAt; i++ {
+		run("", "update-ref", fmt.Sprintf("refs/tags/a/t%d", i), blob)
+		if err := PackRefs(g, dir); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(filepath.Join(dir, "packed-refs"))
+		if packed := err == nil; packed != (i == packRefsAt) {
+			t.Fatalf("with %d loose refs, packed = %v", i, packed)
+		}
+	}
+	for _, ref := range alwaysLoose {
+		if _, err := os.Stat(filepath.Join(dir, ref)); err != nil {
+			t.Fatalf("%s packed: %v", ref, err)
+		}
+	}
+	if out := run("", "for-each-ref", "refs/tags/"); strings.Count(out, "\n")+1 != packRefsAt {
+		t.Fatalf("tags after packing: %q", out)
+	}
+}
+
 func TestRemoveLocks(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "refs", "heads"), 0o777)
-	for _, name := range []string{"packed-refs.lock", "refs/heads/main.lock", "refs/heads/main"} {
+	for _, name := range []string{"packed-refs.lock", "packed-refs.new", "refs/heads/main.lock", "refs/heads/main", "refs/heads/packed-refs.new"} {
 		os.WriteFile(filepath.Join(dir, name), nil, 0o666)
 	}
 	if err := RemoveLocks(dir); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]bool{"packed-refs.lock": false, "refs/heads/main.lock": false, "refs/heads/main": true} {
+	for name, want := range map[string]bool{"packed-refs.lock": false, "packed-refs.new": false, "refs/heads/main.lock": false,
+		"refs/heads/main": true, "refs/heads/packed-refs.new": true} {
 		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
 			t.Errorf("%s exists = %v", name, err == nil)
 		}

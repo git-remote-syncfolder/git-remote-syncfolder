@@ -449,6 +449,57 @@ func TestCompactCheckoutPacksOldLooseRecords(t *testing.T) {
 	}
 }
 
+// TestPushPacksSnapshotRefs: a push packs many loose snapshot refs into one
+// file, but never the log ref, and later pushes and recovery still work.
+func TestPushPacksSnapshotRefs(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	x := a.commit("x")
+	want := map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x}
+	specs := []pushSpec{branch("main")}
+	for i := range 40 {
+		ref := fmt.Sprintf("refs/tags/t%d", i)
+		gitIn(t, a.dir, "update-ref", ref, x)
+		specs = append(specs, pushSpec{ref, ref})
+		want[ref] = x
+	}
+	a.mustPush(specs...)
+	own := dataFolder(t, f).Path(a.id() + ".git")
+	loose := func() []string {
+		var names []string
+		for name := range snapshot(t, filepath.Join(own, "refs")) {
+			rel, err := filepath.Rel(own, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, rel)
+		}
+		slices.Sort(names)
+		return names
+	}
+	if got := loose(); !slices.Equal(got, []string{"refs/syncfolder/log"}) {
+		t.Fatalf("loose refs after a push of many = %v, want only the log", got)
+	}
+
+	want["refs/heads/main"] = a.commit("y")
+	delete(want, "refs/tags/t0")
+	a.mustPush(branch("main"), pushSpec{"", "refs/tags/t0"})
+	if got := loose(); !slices.Equal(got, []string{"refs/heads/main", "refs/syncfolder/log"}) {
+		t.Fatalf("loose refs after a small push = %v, want main and the log", got)
+	}
+	expectRefs(t, newCheckout(t, filepath.Join(root, "b"), f).list(), want)
+	recovered := filepath.Join(root, "recovered")
+	gitIn(t, root, "clone", "-q", "--no-local", own, recovered)
+	if got := gitIn(t, recovered, "rev-parse", "HEAD"); got != want["refs/heads/main"] {
+		t.Fatalf("recovered HEAD = %s, want %s", got, want["refs/heads/main"])
+	}
+	if got := len(strings.Fields(gitIn(t, recovered, "tag"))); got != 39 {
+		t.Fatalf("recovered %d tags, want 39", got)
+	}
+}
+
 // TestCacheKeepsLogsAfterGC: the cache copies accepted logs from the checkout
 // repos, so gc keeps them readable while the store's objects are missing.
 func TestCacheKeepsLogsAfterGC(t *testing.T) {

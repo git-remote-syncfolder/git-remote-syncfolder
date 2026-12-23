@@ -135,8 +135,11 @@ the cache's `HEAD` alone.
    Discard empty packs.
 6. **Publish the push.** Append one commit to this checkout's log and advance
    `refs/syncfolder/log`. Update the recovery snapshot as far as possible.
-   [Combine shared packs](#combining-packs), repack the checkout's own log objects
-   with `git repack --geometric=2`, and refresh the cache.
+   [Combine shared packs](#combining-packs) and repack the checkout's own log objects
+   with `git repack --geometric=2`. Once 16 of the snapshot's refs are loose files, try
+   to pack them into `packed-refs`, not counting per-worktree refs such as `refs/bisect/`,
+   which Git never packs. The log ref stays a file of its own, so files synced out of
+   order never hide it. Refresh the cache.
 
 ### Which entries does a push replace?
 
