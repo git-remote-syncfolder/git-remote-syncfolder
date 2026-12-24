@@ -1,4 +1,4 @@
-![](docs/logo.svg)
+![git-remote-syncfolder logo](docs/logo.svg)
 
 # git-remote-syncfolder
 
@@ -6,10 +6,25 @@ Use a synced folder as a Git remote.
 
 You can sync the folder through cloud storage such as Dropbox or iCloud Drive, sync it
 directly between machines with Syncthing, or share it on a mounted network drive.
+The helper is designed to avoid the corruption and lost pushes a bare repository can suffer
+in such a folder, and keeps diverged pushes as conflict branches you can merge.
 
 ## Status
 
-Experimental
+Experimental. Keep at least one full, up-to-date checkout, so the synced folder is not your
+only copy of the data.
+
+## Why use a synced folder for Git?
+
+If you already sync files between your machines, you can use the same setup for Git:
+
+- **No server or hosting account:** the sync tool you already use is enough.
+- **Works offline:** you push and fetch locally, and the changes sync once you are online.
+- **You choose where the data is stored:** with Syncthing, for example, only on your own machines.
+
+An SSH remote on one of your machines also works, but that machine must be reachable whenever
+you push or fetch, which can mean setting up SSH and a VPN such as Tailscale. If you are happy
+with your Git server or hosting service, there is no need to switch.
 
 ## Why not just a bare Git repository?
 
@@ -46,11 +61,6 @@ For more details, see [Design](docs/design.md).
 Follow instructions in [Install](docs/install.md).
 
 ## Usage
-
-### Indirect, as a Git remote helper
-
-For regular usage, you don't need to invoke the command directly.
-Git runs the command `git-remote-syncfolder` for `syncfolder::{path}` URLs.
 
 To create the remote from an existing Git repository, use the following commands.
 The first push creates the folder (and intermediate folders, if missing):
@@ -115,18 +125,28 @@ packs.
 
 ## Differences from a regular Git remote
 
-### Conflicting ref names
+### Conflicting pushes
 
-- Diverged pushes to a branch or tag are all kept: the newest, by the pushing machine's clock, keeps
-  the name; each other one with a different value becomes `sync-conflict/{short checkout ID}/{name}`.
-- A push whose name clashes with an existing one, like `feature/x` with `feature`, is rejected, as on a
-  server; names that differ only in case clash too, on every system. Clashing pushes that meet only
-  after syncing turn the older one into `sync-conflict/{short checkout ID}/{name}` too, even if both
-  hold the same value.
-- A fetch or push reports conflict refs, and `--status` lists them all. Pushing a merge that
-  includes both tips to the original branch clears the conflict. If you keep the change another
-  way, such as by cherry-picking, you can delete the conflict ref yourself.
-- A ref whose name has a `sync-conflict` part (case-insensitive) can only be deleted.
+Two pushes conflict if they
+
+- **diverge:** they set the same branch or tag to different values, and neither includes the other, or
+- **clash:** their names cannot exist side by side, like `feature` and `feature/x`, or differ only in
+  case (on every system).
+
+What happens depends on when they meet:
+
+- **Before your push:** if the other push has already synced to your machine, yours is rejected, as on
+  a server. `--force` overrides a diverged push, but not a clashing name.
+- **After syncing:** both are kept. The newest, by the pushing machine's clock, keeps its name; each
+  other one becomes the conflict ref `sync-conflict/{short checkout ID}/{name}`.
+
+A fetch or push reports conflict refs, and `--status` lists them all. To clear one:
+
+- **Diverged branch:** push a merge that includes both tips to the original branch.
+- **Clashing name, or change kept another way** (such as by cherry-picking): push the change under
+  another name if you still need it, then delete the conflict ref.
+
+Refs whose name has a `sync-conflict` part (case-insensitive) can only be deleted.
 
 ### Online-only files (placeholders)
 
@@ -165,11 +185,12 @@ After `--gc`, an older checkout repo may name objects that are gone, so clone th
 
 ## Related work
 
-| Remote helper | How it works | What `git-remote-syncfolder` does differently |
+| Project | How it works | What `git-remote-syncfolder` does differently |
 | --- | --- | --- |
-| [git-remote-bundlestore](https://github.com/joevalleyfield/git-remote-bundlestore) | Takes a similar approach, storing **Git bundles** and a push journal in a synced folder. Major compaction creates a self-contained bundle you can clone with Git. | Branches reuse history through **shared Git packfiles**. Each checkout has its own push log and [recovery snapshot](#recovery). During partial sync, fetch uses the last complete logs. Pushing a merge of both tips clears the conflict branch. By default, replacement packs get [a day to upload](#one-day-wait-before-deleting-redundant-packs) before cleanup. |
+| [git-remote-bundlestore](https://github.com/joevalleyfield/git-remote-bundlestore) | Stores **Git bundles** and a push journal in a synced folder. Major compaction creates a self-contained bundle you can clone with Git. | Each push updates a [recovery snapshot](#recovery) you can clone with plain Git. During partial sync, fetch uses the last complete logs instead of asking you to retry. |
 | [git-remote-dropbox](https://github.com/anishathalye/git-remote-dropbox) | Uses the Dropbox API directly, bypassing the desktop sync client. | You can use any folder sync tool, push offline and let the folder sync when you reconnect. |
 | [git-remote-rclone](https://github.com/datalad/git-remote-rclone) | Uses rclone to transfer a compressed archive of a bare repository. | New objects go into separate packs, so the sync tool can upload small changes without resending the whole repository. |
+| [repocapsule](https://github.com/ertug/repocapsule) | Runs a local Git server that clients reach through regular `http://` remote URLs. It stores each repository as one **encrypted Git bundle** in a synced folder. | No server to run. New objects go into separate packs instead of rewriting the whole repository on each push. Diverged pushes become conflict branches and don't block fetch or push. No built-in encryption. |
 
 ## Contributing
 
