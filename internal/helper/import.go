@@ -78,7 +78,7 @@ func (h *helper) importObjects(oids []string) error {
 }
 
 // importAlternates lists the object dirs importObjects must see: inherited
-// alternates, the cache, and the folder's store when it exists.
+// alternates, the cache with its merges, and the folder's store when it exists.
 func (h *helper) importAlternates() ([]string, error) {
 	var dirs []string
 	if inherited := h.work.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES"); inherited != "" {
@@ -89,12 +89,13 @@ func (h *helper) importAlternates() ([]string, error) {
 		}
 	}
 	dirs = append(dirs, filepath.Join(h.c.dir, "objects"))
-	folderObjects := h.f.Path("objects")
-	switch _, err := os.Stat(folderObjects); {
-	case err == nil:
-		dirs = append(dirs, folderObjects)
-	case !errors.Is(err, os.ErrNotExist):
-		return nil, err
+	for _, dir := range []string{h.c.merges(), h.f.Path("objects")} {
+		switch _, err := os.Stat(dir); {
+		case err == nil:
+			dirs = append(dirs, dir)
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, err
+		}
 	}
 	return dirs, nil
 }

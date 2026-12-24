@@ -43,6 +43,9 @@ Garbage collection, in a checkout
     --confirm-uploads-done    skip the one-day wait once this machine's packs have uploaded
     <time> format: https://git-scm.com/docs/git-gc#Documentation/git-gc.txt-gcpruneExpire
 
+Settings, with git config
+    syncfolder.automerge      show diverged branches merged if they do not conflict (default: false)
+
 Other
     -v, --version             print the version
     -h, --help                print this help

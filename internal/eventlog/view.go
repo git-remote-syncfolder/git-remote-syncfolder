@@ -2,6 +2,7 @@ package eventlog
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -24,11 +25,27 @@ type Entry struct {
 	Change
 }
 
-// RefView is one ref of the combined view; live[0] is the winner, shown as the ref.
-type RefView struct{ candidates, live []Entry }
+// RefView is one ref of the combined view; live[0] is the winner, shown as the
+// ref unless merged, a value that includes the live entries parts, is set.
+type RefView struct {
+	candidates, live []Entry
+	merged           Value
+	parts            []Entry
+}
 
 // Live returns the live entries, winner first.
 func (rv RefView) Live() []Entry { return rv.live }
+
+// Merged returns the live entries that the shown value merges, if any.
+func (rv RefView) Merged() []Entry { return rv.parts }
+
+// Value returns the value shown as the ref.
+func (rv RefView) Value() Value {
+	if len(rv.parts) > 0 {
+		return rv.merged
+	}
+	return rv.live[0].Value
+}
 
 // Conflict is a live entry that lost and is shown as the conflict ref
 // ConflictRef. Clash is the shown name its ref clashes with, zero if it lost
@@ -99,6 +116,90 @@ func (v View) Clash(ref RefName) (RefName, bool) {
 		}
 	}
 	return RefName{}, false
+}
+
+// Merge shows ref, a shown one, at value, a merge of the live entries parts,
+// instead of their conflict refs.
+func (v *View) Merge(ref RefName, value Value, parts []Entry) {
+	rv := v.Refs[ref]
+	rv.merged, rv.parts = value, parts
+	v.Refs[ref] = rv
+	merged := func(c Conflict) bool {
+		return c.Ref == ref && slices.ContainsFunc(parts, func(e Entry) bool { return e.ID == c.ID })
+	}
+	maps.DeleteFunc(v.Conflicts, func(_ RefName, c Conflict) bool { return merged(c) })
+	v.Dropped = slices.DeleteFunc(v.Dropped, func(d Collision) bool { return merged(d.Conflict) })
+}
+
+// IsMerged reports whether a shown value merges diverged pushes.
+func (v View) IsMerged() bool {
+	for _, rv := range v.Refs {
+		if len(rv.parts) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Mergeable reports whether the diverged pushes of ref may be merged: it is a
+// shown branch, no push rewrote it on purpose, and no conflict ref of it hides
+// another one, which would stay hidden without it.
+func (v View) Mergeable(ref RefName) bool {
+	live := v.Refs[ref].live
+	return ref.IsBranch() && slices.ContainsFunc(live, func(e Entry) bool { return e.Value != live[0].Value }) &&
+		!slices.ContainsFunc(live, func(e Entry) bool { return e.Rewrite }) &&
+		!slices.ContainsFunc(v.Dropped, func(d Collision) bool { return v.Conflicts[d.Kept].Ref == ref })
+}
+
+// Revives reports whether merging live, entries of ref, would bring back an
+// entry that a force push or a delete dropped, as only some of them build on
+// it according to the logs. It also returns the dropped values, whose commits
+// some may contain without the logs telling.
+func Revives(events []Event, ref RefName, live []Entry) (bool, []Value) {
+	changes := map[string]Change{}
+	var dropped []string
+	for _, ev := range events {
+		for _, c := range ev.Changes {
+			if c.Ref != ref {
+				continue
+			}
+			changes[ev.ID] = c
+			if c.Rewrite || c.Value.IsDelete() {
+				dropped = append(dropped, c.Replaces...)
+			}
+		}
+	}
+	// reach returns ids and the entries they replace, directly or not.
+	reach := func(ids []string, pastRewrites bool) map[string]bool {
+		seen := map[string]bool{}
+		for todo := slices.Clone(ids); len(todo) > 0; {
+			id := todo[len(todo)-1]
+			todo = todo[:len(todo)-1]
+			if !seen[id] {
+				seen[id] = true
+				if c := changes[id]; pastRewrites || !c.Rewrite {
+					todo = append(todo, c.Replaces...)
+				}
+			}
+		}
+		return seen
+	}
+	count := map[string]int{}
+	for _, e := range live {
+		for id := range reach([]string{e.ID}, false) {
+			count[id]++
+		}
+	}
+	var values []Value
+	for id := range reach(dropped, true) {
+		if n := count[id]; n > 0 && n < len(live) {
+			return true, nil
+		}
+		if c, ok := changes[id]; ok {
+			values = append(values, c.Value)
+		}
+	}
+	return false, values
 }
 
 // isAncestor is a.IsAncestor for values; deletes and symbolic ref targets have no ancestry.
@@ -379,7 +480,7 @@ func liveEntries(a Ancestry, cs []Entry) []Entry {
 func (v View) Values() map[RefName]Value {
 	m := map[RefName]Value{}
 	for ref, rv := range v.Refs {
-		m[ref] = rv.live[0].Value
+		m[ref] = rv.Value()
 	}
 	for name, c := range v.Conflicts {
 		m[name] = c.Value
@@ -410,16 +511,20 @@ func (v View) PushTargets() map[RefName]Value {
 // not include the shown entry.
 func (rv RefView) Rewrite(value Value, a Ancestry) bool {
 	oid, ok := value.OID()
-	return len(rv.live) > 0 && ok && a.IsAncestor(oid, oid) && !contains(a, value, rv.live[0].Value)
+	return len(rv.live) > 0 && ok && a.IsAncestor(oid, oid) && !contains(a, value, rv.Value())
 }
 
 // Replaces returns the events whose entries a push of value replaces: every
 // candidate except the other live entries value does not contain, and always
-// the pushing checkout's own entries, which it has seen.
+// those merged into the shown value and the pushing checkout's own entries,
+// which it has seen.
 func (rv RefView) Replaces(value Value, self string, a Ancestry) []string {
+	in := func(entries []Entry, id string) bool {
+		return slices.ContainsFunc(entries, func(e Entry) bool { return e.ID == id })
+	}
 	var ids []string
 	for _, c := range rv.candidates {
-		kept := c.Checkout != self && slices.ContainsFunc(rv.live[1:], func(l Entry) bool { return l.ID == c.ID }) && !contains(a, value, c.Value)
+		kept := c.Checkout != self && in(rv.live[1:], c.ID) && !in(rv.parts, c.ID) && !contains(a, value, c.Value)
 		if !kept {
 			ids = append(ids, c.ID)
 		}

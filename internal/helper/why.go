@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,15 @@ import (
 // winsWhy explains a push that wins over losers, named by their conflict refs.
 func winsWhy(losers []string) string {
 	return "diverged: this push wins over " + strings.Join(losers, ", ")
+}
+
+// mergesWhy explains a branch shown as the merge of parts.
+func mergesWhy(parts []eventlog.Entry) string {
+	var pushes []string
+	for _, e := range parts {
+		pushes = append(pushes, abbrev(e.Value.String())+" by "+cmp.Or(e.Name, eventlog.ShortID(e.Checkout)))
+	}
+	return "merges diverged pushes: " + strings.Join(pushes, ", ")
 }
 
 // conflictWhy explains a conflict ref: its ref diverged, or clashes.

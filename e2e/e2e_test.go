@@ -292,7 +292,11 @@ func (w *world) run2(dir string, args ...string) string { return w.git(dir, args
 
 func (w *world) lsRemote(dir, remote string) map[string]string {
 	w.t.Helper()
-	out := w.git(dir, "ls-remote", remote)
+	return parseRefs(w.git(dir, "ls-remote", remote))
+}
+
+// parseRefs maps the refs in ls-remote's output to their object IDs.
+func parseRefs(out string) map[string]string {
 	refs := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		f := strings.Fields(line)

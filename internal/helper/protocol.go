@@ -33,6 +33,7 @@ type helper struct {
 	temp   string // temporary cache dir without a checkout ID
 	c      *cache
 	st     *state
+	merge  bool // syncfolder.automerge is set
 	dryRun bool
 	quiet  bool // verbosity 0: no informational conflict block
 }
@@ -135,6 +136,11 @@ func newHelper(work git.Repo, stderr io.Writer, remote, url string) (*helper, er
 		return nil, err
 	}
 	h := &helper{work: work, stderr: &onceWriter{w: orStderr(stderr)}, root: path, f: f, remote: remote}
+	merge, err := work.Run("config", "--type=bool", "--default=false", "syncfolder.automerge")
+	if err != nil {
+		return nil, err
+	}
+	h.merge = merge == "true"
 	if work.Getenv("GIT_DIR") == "" {
 		return h, nil
 	}
@@ -213,7 +219,7 @@ func (h *helper) refresh() (err error) {
 		}
 		h.c.stderr = h.stderr
 	}
-	h.c.quiet = h.quiet
+	h.c.quiet, h.c.merge = h.quiet, h.merge
 	st, err := h.c.refresh()
 	if err != nil {
 		return err
@@ -353,7 +359,10 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 	if err := out.Flush(); err != nil {
 		return err
 	}
-	cmd := h.c.Command("-c", "uploadpack.hideRefs=refs/syncfolder", "-c", "uploadpack.allowFilter=true",
+	// Nobody may hold a computed merge later, so a partial clone gets all its
+	// objects now.
+	g := h.c.withMerges()
+	cmd := g.Command("-c", "uploadpack.hideRefs=refs/syncfolder", "-c", fmt.Sprintf("uploadpack.allowFilter=%t", !h.c.hasMerges()),
 		"-c", "uploadpack.allowAnySHA1InWant=true", "upload-pack", h.c.dir)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()

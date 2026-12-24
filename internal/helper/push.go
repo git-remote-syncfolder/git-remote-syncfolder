@@ -101,7 +101,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	if err != nil {
 		return err
 	}
-	c := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects)
+	c := h.c.withMerges().With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects)
 	anc, v := git.NewAncestry(c), h.st.view
 	changes, statuses, deleted, err := h.changesFor(specs, v, anc, format)
 	if err != nil {

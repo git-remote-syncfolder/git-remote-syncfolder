@@ -612,3 +612,118 @@ func TestReplacedEarliestDate(t *testing.T) {
 		t.Fatalf("replaced %v = %d, want 3", k, got)
 	}
 }
+
+// TestRevives: tips may be merged unless only some of them build on an entry
+// that a force push or a delete dropped.
+func TestRevives(t *testing.T) {
+	const ref = "refs/heads/main "
+	base := ev(t, "e0", "a", 0, ref+"updated to c0")
+	for name, tc := range map[string]struct {
+		live   []string
+		events []Event
+		want   bool
+	}{
+		"ordinary pushes": {[]string{"x", "y"}, []Event{
+			ev(t, "x", "a", 1, ref+"updated to c1, replaces e0"),
+			ev(t, "y", "b", 2, ref+"updated to c2, replaces e0")}, false},
+		"unseen force push": {[]string{"f", "y"}, []Event{
+			ev(t, "f", "a", 1, ref+"updated to c1, force, replaces e0"),
+			ev(t, "y", "b", 2, ref+"updated to c2, replaces e0")}, true},
+		"push on a force push the other did not see": {[]string{"x", "y"}, []Event{
+			ev(t, "f", "a", 1, ref+"updated to c1, force, replaces e0"),
+			ev(t, "x", "a", 2, ref+"updated to c3, replaces f"),
+			ev(t, "y", "b", 2, ref+"updated to c2, replaces e0")}, true},
+		"both build on the force push": {[]string{"x", "y"}, []Event{
+			ev(t, "f", "a", 1, ref+"updated to c1, force, replaces e0"),
+			ev(t, "x", "a", 2, ref+"updated to c3, replaces f"),
+			ev(t, "y", "b", 2, ref+"updated to c2, replaces f")}, false},
+		"branch deleted and created again": {[]string{"x", "y"}, []Event{
+			ev(t, "d", "a", 1, ref+"deleted, replaces e0"),
+			ev(t, "x", "a", 2, ref+"updated to c3"),
+			ev(t, "y", "b", 2, ref+"updated to c2, replaces e0")}, true},
+		"push on a deleted conflict": {[]string{"x", "y"}, []Event{
+			ev(t, "l", "b", 1, ref+"updated to c4, replaces e0"),
+			ev(t, "x", "a", 1, ref+"updated to c3, replaces e0"),
+			ev(t, "d", "a", 2, ref+"deleted, replaces l"),
+			ev(t, "y", "b", 2, ref+"updated to c2, replaces l")}, true},
+		"after an unrelated deleted conflict": {[]string{"x", "y"}, []Event{
+			ev(t, "l", "b", 1, ref+"updated to c4, replaces e0"),
+			ev(t, "d", "a", 2, ref+"deleted, replaces l"),
+			ev(t, "x", "a", 3, ref+"updated to c3, replaces e0"),
+			ev(t, "y", "b", 3, ref+"updated to c2, replaces e0")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var live []Entry
+			for i := range tc.events {
+				if slices.Contains(tc.live, tc.events[i].ID) {
+					live = append(live, Entry{&tc.events[i], tc.events[i].Changes[0]})
+				}
+			}
+			if got, _ := Revives(append(tc.events, base), r("refs/heads/main"), live); got != tc.want {
+				t.Fatalf("Revives = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestMergeable: only shown branches that diverged, without a rewrite and
+// without a conflict ref that hides another one.
+func TestMergeable(t *testing.T) {
+	const b1, b2 = "bbbbbbbb1", "bbbbbbbb2" // checkouts with one short ID
+	for name, tc := range map[string]struct {
+		ref    string
+		events []Event
+		want   bool
+	}{
+		"diverged": {"refs/heads/main", []Event{
+			ev(t, "x", "a", 2, "refs/heads/main updated to c1"),
+			ev(t, "y", b1, 1, "refs/heads/main updated to c2")}, true},
+		"same value": {"refs/heads/main", []Event{
+			ev(t, "x", "a", 2, "refs/heads/main updated to c1"),
+			ev(t, "y", b1, 1, "refs/heads/main updated to c1")}, false},
+		"tag": {"refs/tags/v1", []Event{
+			ev(t, "x", "a", 2, "refs/tags/v1 updated to c1"),
+			ev(t, "y", b1, 1, "refs/tags/v1 updated to c2")}, false},
+		"rewrite": {"refs/heads/main", []Event{
+			ev(t, "x", "a", 2, "refs/heads/main updated to c1, force"),
+			ev(t, "y", b1, 1, "refs/heads/main updated to c2")}, false},
+		"hides another conflict ref": {"refs/heads/main", []Event{
+			ev(t, "x", "a", 4, "refs/heads/main updated to c1"),
+			ev(t, "y", b1, 3, "refs/heads/main updated to c2"),
+			ev(t, "z", b2, 2, "refs/heads/main/sub updated to c3")}, false},
+		"hides another conflict ref of its own": {"refs/heads/main", []Event{
+			ev(t, "x", "a", 4, "refs/heads/main updated to c1"),
+			ev(t, "y", b1, 3, "refs/heads/main updated to c2"),
+			ev(t, "z", b2, 2, "refs/heads/main updated to c3")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := Combine(tc.events, dag{parents: map[object.ID][]object.ID{o("c1"): nil, o("c2"): nil, o("c3"): nil}})
+			if got := v.Mergeable(r(tc.ref)); got != tc.want {
+				t.Fatalf("Mergeable = %v, want %v; view %v", got, tc.want, v)
+			}
+		})
+	}
+}
+
+// TestRevivesReturnsAllDropped: also the values that the dropped one replaced,
+// whose commits may be the only ones GC left.
+func TestRevivesReturnsAllDropped(t *testing.T) {
+	const ref = "refs/heads/main "
+	events := []Event{
+		ev(t, "e1", "a", 1, ref+"updated to c1"),
+		ev(t, "e2", "a", 2, ref+"updated to c2, replaces e1"),
+		ev(t, "f", "a", 3, ref+"updated to c3, force, replaces e2"),
+		ev(t, "x", "a", 4, ref+"updated to c4, replaces f"),
+		ev(t, "y", "b", 4, ref+"updated to c5"),
+	}
+	live := []Entry{{&events[3], events[3].Changes[0]}, {&events[4], events[4].Changes[0]}}
+	revives, dropped := Revives(events, r("refs/heads/main"), live)
+	var names []string
+	for _, v := range dropped {
+		names = append(names, nameOf(v))
+	}
+	slices.Sort(names)
+	if revives || !slices.Equal(names, []string{"c1", "c2"}) {
+		t.Fatalf("Revives = %v, %v, want c1 and c2 dropped", revives, names)
+	}
+}

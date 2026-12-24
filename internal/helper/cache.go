@@ -38,6 +38,7 @@ type cache struct {
 	self   string
 	format string
 	quiet  bool
+	merge  bool // merge diverged pushes in the view
 	lock   *os.File
 }
 
@@ -299,11 +300,11 @@ func (c *cache) refresh() (*state, error) {
 		st.events = append(st.events, evs...)
 	}
 	st.view = c.combine(logs)
-	if err := c.writeView(st.view); err != nil {
+	if st.missing, err = c.missing(st.view); err != nil {
 		return nil, err
 	}
-	st.missing, err = c.missing(st.view)
-	return st, err
+	c.automerge(&st.view, st.events)
+	return st, c.writeView(st.view)
 }
 
 // Each fetched log can add a pack. Repack only the cache's own objects.
@@ -557,10 +558,16 @@ func (c *cache) writeView(v eventlog.View) error {
 		c.warn("%s", line)
 	}
 	want := v.Values()
-	created, stored, err := syncRefs(c.Repo, want)
+	g := c.withMerges()
+	created, stored, err := syncRefs(g, want)
 	if err != nil {
-		created, stored, err = syncRefsEach(c.Repo, want, c.stderr)
+		created, stored, err = syncRefsEach(g, want, c.stderr)
 		if err != nil {
+			return err
+		}
+	}
+	if !v.IsMerged() && !leftover(stored, want) {
+		if err := os.RemoveAll(c.merges()); err != nil {
 			return err
 		}
 	}
@@ -591,6 +598,17 @@ func (c *cache) writeView(v eventlog.View) error {
 	return nil
 }
 
+// leftover reports whether stored holds a value that want does not, because
+// the ref could not be updated.
+func leftover(stored, want map[eventlog.RefName]eventlog.Value) bool {
+	for ref, v := range stored {
+		if v.IsObject() && v != want[ref] {
+			return true
+		}
+	}
+	return false
+}
+
 // setHead points g's HEAD at the view HEAD if cur, g's refs, holds its
 // target, else at a branch cur holds; without one, HEAD keeps its old target.
 func setHead(g git.Repo, v eventlog.View, cur map[eventlog.RefName]eventlog.Value) (eventlog.RefName, bool, error) {
@@ -607,7 +625,7 @@ func setHead(g git.Repo, v eventlog.View, cur map[eventlog.RefName]eventlog.Valu
 	}
 	var branches []eventlog.RefName
 	for ref, rv := range v.Refs {
-		if ref.IsBranch() && cur[ref] == rv.Live()[0].Value {
+		if ref.IsBranch() && cur[ref] == rv.Value() {
 			branches = append(branches, ref)
 		}
 	}
@@ -660,7 +678,7 @@ func (c *cache) diverged(v eventlog.View, ref eventlog.RefName) {
 				continue
 			}
 			if c, ok := v.Conflicts[name]; !ok || c.ID != e.ID {
-				continue // same value as the winner, or the name went to another entry
+				continue // same value as the winner, merged, or the name went to another entry
 			}
 			shown = Sanitize(shortRef(name.String()))
 			if e.Checkout == c.self {
@@ -680,6 +698,9 @@ func (c *cache) diverged(v eventlog.View, ref eventlog.RefName) {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", l.shown, l.id, l.date, l.name)
 	}
 	tw.Flush()
+	if parts := v.Refs[ref].Merged(); len(parts) > 0 {
+		fmt.Fprintf(&b, "%s %s\n", short, Sanitize(mergesWhy(parts)))
+	}
 	if yourPush != "" {
 		fmt.Fprintf(&b, "your push of %s is now %s\n", short, yourPush)
 	}

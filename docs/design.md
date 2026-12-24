@@ -113,6 +113,40 @@ objects that garbage collection has already removed. Instead:
    or `Topic` and `topic`, meet after sync, give the older one a conflict name even
    when the values match. If that name also clashes, warn and list it in `--status`.
 
+### Automatic merging
+
+With `syncfolder.automerge` set, a checkout computes merges as part of its view. It writes
+neither logs nor objects to the folder, so checkouts never merge each other's merges.
+For each visible branch with several tips:
+
+1. **Skip the branch** if a tip is an explicit rewrite, or if only some tips contain what
+   a force push or delete dropped: a merge could bring it back. Check the entries that
+   each tip builds on, since GC may have deleted the commits, and the dropped commits
+   that are still there, since a tip can contain them without its log telling. Only if
+   both traces are gone can a merge bring something back.
+2. **Merge from the oldest push to the newest** with `git merge-tree`, the newer one as first
+   parent. A later push then extends the merge others already fetched. If a push
+   conflicts, start again from it; the older ones stay conflict refs. Any other error
+   leaves the branch unmerged.
+3. **Show the result** as the branch, without the conflict refs it includes.
+
+The commit's author, message and date (that of the newer push) are fixed, and the merge uses
+the newer push's `.gitattributes` but no user configuration. So checkouts with the same logs
+normally compute the same commit.
+
+A push on top of a merge publishes it like any other new history. A force push or delete
+replaces every entry in it; otherwise they would reappear. Everything else, such
+as recovery snapshots, accepting logs, repair and GC, uses the unmerged view. Therefore
+merges live in the cache's `merges/` directory, apart from its own objects: a computed merge
+must not hide that the same commit, pushed by someone else, has not synced yet. The directory
+goes once no stored branch is a merge. While it exists, partial clones get complete history,
+since nobody may be able to send an outdated merge later.
+
+If a merge produces an object the shared store already holds, Git may update that pack's
+modification time. This only delays its cleanup.
+
+### HEAD and unusable names
+
 The cache skips refs it cannot store with a warning. `HEAD` must point to a visible
 branch. Otherwise prefer `main`, then the first branch by name. With no branch, leave
 the cache's `HEAD` alone.

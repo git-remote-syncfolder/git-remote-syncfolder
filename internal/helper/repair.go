@@ -73,7 +73,11 @@ func (h *helper) lost(values []string) (bool, error) {
 // value lost for good from failing every walk that excludes it.
 func present(g git.Repo, ids []string) ([]string, error) {
 	gone, err := absent(g, ids)
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(gone, id) }), err
+	missing := map[string]bool{}
+	for _, id := range gone {
+		missing[id] = true
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return missing[id] }), err
 }
 
 // absent returns the IDs among ids that g lacks.

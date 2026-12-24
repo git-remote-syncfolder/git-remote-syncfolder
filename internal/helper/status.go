@@ -2,6 +2,7 @@ package helper
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -55,7 +56,7 @@ func Status(args []string) error {
 // readView combines the logs in the cache at dir, as its last refresh did,
 // without changing it; it warns on stderr, or os.Stderr if nil.
 func readView(dir string, stderr io.Writer) (eventlog.View, error) {
-	c := &cache{Repo: git.Bare(dir), stderr: stderr}
+	c := &cache{Repo: git.Bare(dir), dir: dir, stderr: stderr}
 	var err error
 	if c.format, err = c.Run("rev-parse", "--show-object-format"); err != nil {
 		return eventlog.View{}, err
@@ -72,7 +73,7 @@ func readView(dir string, stderr io.Writer) (eventlog.View, error) {
 	if len(missing) > 0 {
 		c.warn("%s", lostHint)
 	}
-	return v, err
+	return v, errors.Join(err, c.showMerges(&v))
 }
 
 // printStatus writes HEAD, then each shown name with its value, push date and
@@ -112,8 +113,12 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 		}
 	}
 	for _, r := range rows {
-		value := r.e.Value.String()
-		if r.e.Value.IsObject() {
+		shown := r.e.Value
+		if r.conflict == nil {
+			shown = v.Refs[r.name].Value()
+		}
+		value := shown.String()
+		if shown.IsObject() {
 			value = abbrev(value)
 		} else {
 			value = "-> " + shortRef(value)
@@ -125,6 +130,9 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 		fmt.Fprintf(out, "%-*s  %s  %s  %s\n", width, Sanitize(shortRef(r.name.String())), Sanitize(value),
 			time.Unix(r.e.Date, 0).Format("2006-01-02 15:04"), Sanitize(by))
 		var why []string
+		if parts := v.Refs[r.name].Merged(); len(parts) > 0 {
+			why = append(why, mergesWhy(parts))
+		}
 		if l := losers[r.e.Ref]; len(l) > 0 && winner(r) {
 			why = append(why, winsWhy(l))
 		}

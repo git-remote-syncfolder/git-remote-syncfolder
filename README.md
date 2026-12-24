@@ -118,6 +118,30 @@ so GC may need a second run a day later; the first run says when.
 To skip the wait, run `--gc --confirm-uploads-done` once the sync tool has uploaded this machine's
 packs.
 
+### Configuration
+
+Settings are ordinary [Git configuration](https://git-scm.com/docs/git-config). Each checkout has its
+own; add `--global` to set one for all your checkouts on this machine:
+
+    git config syncfolder.automerge true
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `syncfolder.automerge` | `false` | Show diverged branches merged if they merge without conflicts. |
+
+#### `syncfolder.automerge`
+
+If set, `git fetch` and `git pull` show [diverged pushes](#conflicting-pushes) to a
+branch as one merge, for example for tools that store their data in Git. Fetching stores nothing in the
+folder: the merge is published once someone pushes on top of it. Pushes that conflict stay conflict
+refs, as do tags and pushes based on commits that a force push or a deletion dropped.
+
+- **Use `git pull --rebase`** (or set `pull.rebase`): if another push arrives that was made before its
+  author saw the others, the branch can move to a new merge that is not a fast-forward.
+- **A clean merge can still be wrong:** Git merges text line by line and knows nothing about its
+  meaning. `.gitattributes` applies, so `*.json -merge` keeps concurrent changes to a JSON file apart.
+  Custom merge drivers are not run; Git merges such files as text.
+
 ## Requirements
 
 - macOS or Linux. Windows is not supported; use WSL there.

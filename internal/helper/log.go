@@ -28,7 +28,9 @@ func Log(args []string) error {
 	if _, _, err := r.resolve(); err != nil {
 		return err
 	}
-	cmd := git.Working.Command(append([]string{"--git-dir=" + r.cache, "log", "--glob=" + logsPrefix + "*"}, args...)...)
+	// With the user's config, unlike the cache's own repo.
+	c := &cache{Repo: git.Working, dir: r.cache}
+	cmd := c.withMerges().Command(append([]string{"--git-dir=" + r.cache, "log", "--glob=" + logsPrefix + "*"}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }
