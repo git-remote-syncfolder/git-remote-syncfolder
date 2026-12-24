@@ -52,7 +52,7 @@ When pushes diverge, the newest push (by the pusher's clock) keeps the branch na
 The others appear as `sync-conflict/{short checkout ID}/{branch}`.
 If a log arrives before its objects, the helper keeps the last complete version until they arrive.
 
-![Two machines push changes A and B to main before the folder syncs. Pushing a merge clears the conflict branch and keeps both changes on main.](docs/two-pushes.gif)
+![A laptop and a desktop both push to main before the folder syncs. Pushing a merge clears the conflict branch and keeps both changes on main.](docs/two-pushes.gif)
 
 For more details, see [Design](docs/design.md).
 
