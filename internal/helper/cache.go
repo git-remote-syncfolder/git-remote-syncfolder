@@ -18,7 +18,6 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
-	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 // logsPrefix holds the cache's copy of each checkout's last complete log, by checkout ID.
@@ -38,7 +37,8 @@ type cache struct {
 	self   string
 	format string
 	quiet  bool
-	merge  bool // merge diverged pushes in the view
+	merge  bool   // merge diverged pushes in the view
+	pushed string // the log commit of this session's push, the last push from then on
 	lock   *os.File
 }
 
@@ -50,14 +50,13 @@ type logCandidate struct {
 }
 
 // state is a refreshed cache: all accepted events, their view, the folder tip
-// of the own log, whether this checkout was copied, the checkouts kept at their
-// accepted log because Git cannot read the folder's, and, by ref, a line for
-// each push target whose object has not synced yet.
+// of the own log, the checkouts kept at their accepted log because Git cannot
+// read the folder's, and, by ref, a line for each push target whose object has
+// not synced yet.
 type state struct {
 	events     []eventlog.Event
 	view       eventlog.View
 	ownTip     string
-	split      bool
 	unreadable []string
 	missing    map[eventlog.RefName]string
 }
@@ -199,13 +198,18 @@ func (c *cache) replaced(id, tip, folderTip string) bool {
 		_, err := c.f.Repo(id).Run("cat-file", "-e", tip+"^{commit}")
 		return err != nil
 	}
-	// The cache holds its own copy of the accepted log.
-	r := c.f.Repo(id).With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(c.dir, "objects"))
+	r := c.withCache(id)
 	if _, err := r.Run("rev-list", "--quiet", folderTip); err != nil {
 		return false
 	}
 	_, err := r.Run("merge-base", "--is-ancestor", tip, folderTip)
 	return err != nil
+}
+
+// withCache returns the folder's repo of checkout id with the cache's copy of
+// its accepted log.
+func (c *cache) withCache(id string) git.Repo {
+	return c.f.Repo(id).With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(c.dir, "objects"))
 }
 
 // refresh takes each changed peer log whose unreplaced entries' objects are
@@ -227,6 +231,13 @@ func (c *cache) refresh() (*state, error) {
 	folderTips, tipErrs := map[string]string{}, map[string]error{}
 	for _, id := range ids {
 		folderTips[id], tipErrs[id] = c.f.Repo(id).Run("for-each-ref", "--format=%(objectname)", "refs/syncfolder/log")
+	}
+	// Before the reset below drops the last push, and whatever has synced yet.
+	self := cmp.Or(c.pushed, own.self)
+	if tip, exists := folderTips[c.self]; exists && tipErrs[c.self] == nil {
+		if err := c.checkSelf(self, tip); err != nil {
+			return nil, err
+		}
 	}
 	if format == "" || c.stale(own, folderTips, tipErrs) {
 		objFormat, err := c.Run("rev-parse", "--show-object-format")
@@ -266,10 +277,23 @@ func (c *cache) refresh() (*state, error) {
 			var got string
 			if got, evs, err = c.fetchLog(id); err == nil {
 				candidates = append(candidates, logCandidate{id, got, evs})
+				if id == c.self {
+					// The log may have changed since the first check.
+					if err := c.checkSelf(self, got); err != nil {
+						return nil, err
+					}
+					if _, err := c.Run("update-ref", "refs/syncfolder/self", got); err != nil {
+						return nil, err
+					}
+				}
 			}
 			tmp = append(tmp, "refs/syncfolder/tmp/"+id)
 		}
 		if err != nil {
+			if id == c.self && own.self != self {
+				// The cache does not know the last push, so a copy could go unnoticed later.
+				return nil, errCopied
+			}
 			if tips[id] != "" {
 				st.unreadable = append(st.unreadable, id)
 			}
@@ -292,9 +316,6 @@ func (c *cache) refresh() (*state, error) {
 			logs[cand.id] = evs
 			tips[cand.id] = cand.tip
 		}
-	}
-	if st.split, err = c.checkSelf(own.self, tips[c.self]); err != nil {
-		return nil, err
 	}
 	for _, evs := range logs {
 		st.events = append(st.events, evs...)
@@ -497,35 +518,19 @@ func unreplaced(evs []eventlog.Event, replaced map[eventlog.EntryKey]int64) []st
 	return slices.Compact(slices.Sorted(slices.Values(values)))
 }
 
-// checkSelf moves refs/syncfolder/self from self to the own log if that
-// descends from it; otherwise another copy of this checkout pushed, and it
-// reports a split.
-func (c *cache) checkSelf(self, own string) (split bool, err error) {
-	if own == "" {
-		return false, nil
+// errCopied reports that another copy of this checkout pushed under its ID.
+var errCopied = errors.New("this checkout was copied: its log in the folder does not descend from its last push")
+
+// checkSelf returns errCopied unless the own log at tip contains self, this
+// checkout's last push: only this checkout writes its log, so another copy did.
+func (c *cache) checkSelf(self, tip string) error {
+	if self == "" || self == tip {
+		return nil
 	}
-	switch {
-	case self == own:
-		return false, nil
-	case self == "":
-		_, err = c.Run("update-ref", "refs/syncfolder/self", own)
-		return false, err
-	default:
-		selfOID, err := object.Parse(self, c.format)
-		if err != nil {
-			return false, err
-		}
-		ownOID, err := object.Parse(own, c.format)
-		if err != nil {
-			return false, err
-		}
-		if git.NewAncestry(c.Repo).IsAncestor(selfOID, ownOID) {
-			_, err = c.Run("update-ref", "refs/syncfolder/self", own)
-			return false, err
-		}
+	if _, err := c.withCache(c.self).Run("merge-base", "--is-ancestor", self, tip); err != nil {
+		return errCopied
 	}
-	c.warn("the log of checkout %s does not descend from this checkout's last push, so the checkout was copied; the next push uses a new checkout ID", eventlog.ShortID(c.self))
-	return true, nil
+	return nil
 }
 
 // log parses the events of checkout that git log selects with args, newest first.

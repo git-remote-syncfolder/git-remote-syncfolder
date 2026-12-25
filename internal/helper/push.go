@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -117,28 +116,6 @@ func (h *helper) apply(specs []pushSpec) error {
 		}
 	}
 	ev := eventlog.Event{Checkout: h.self, Date: time.Now().Unix()}
-	ownTip := h.st.ownTip
-	seed := ""
-	if h.st.split {
-		// A copy re-pushes the changes it lost under a new ID; like concurrent
-		// pushes, their clashes become conflict refs.
-		lost, err := h.c.log(h.self, "refs/syncfolder/self", "^"+logsPrefix+h.self)
-		if err != nil {
-			return err
-		}
-		for _, l := range lost {
-			for _, ch := range l.Changes {
-				if changes[ch.Ref] == nil {
-					changes[ch.Ref] = &ch
-				}
-			}
-		}
-		if seed, err = randomSeed(); err != nil {
-			return err
-		}
-		ev.Checkout = CheckoutID(seed, h.gitDir)
-		ownTip = ""
-	}
 	for _, ch := range changes {
 		ev.Changes = append(ev.Changes, *ch)
 	}
@@ -173,7 +150,7 @@ func (h *helper) apply(specs []pushSpec) error {
 	if h.dryRun {
 		return nil
 	}
-	return h.record(c, format, ownTip, seed, ev, post)
+	return h.record(c, format, ev, post)
 }
 
 // changesFor turns the specs into one change per ref, with each spec's
@@ -247,26 +224,10 @@ func change(changes map[eventlog.RefName]*eventlog.Change, ref eventlog.RefName)
 	return changes[ref]
 }
 
-// record writes the accepted event with its view post, takes a copied
-// checkout's new seed once that succeeded, and refreshes the cache.
-func (h *helper) record(c git.Repo, format, ownTip, seed string, ev eventlog.Event, post eventlog.View) error {
-	old := h.self
-	if h.st.split {
-		// The new ID names the checkout repo that write creates, but its seed is
-		// stored only once the push is recorded, so a failure keeps the old one.
-		h.self = ev.Checkout
-	}
-	if err := h.write(c, format, ownTip, ev, post); err != nil {
-		h.self = old
+// record writes the accepted event with its view post and refreshes the cache.
+func (h *helper) record(c git.Repo, format string, ev eventlog.Event, post eventlog.View) error {
+	if err := h.write(c, format, ev, post); err != nil {
 		return err
-	}
-	if h.st.split {
-		if err := h.setID(seed); err != nil {
-			return err
-		}
-		h.c.lock.Close()
-		os.RemoveAll(h.c.dir)
-		h.c = nil
 	}
 	if err := h.f.Compact(h.self, format); err != nil {
 		h.warn("push recorded, but combining packs failed: %v", err)
@@ -277,7 +238,9 @@ func (h *helper) record(c git.Repo, format, ownTip, seed string, ev eventlog.Eve
 	if err := folder.PackRefs(h.f.Repo(h.self), h.f.Path(h.self+".git")); err != nil {
 		h.warn("push recorded, but packing the checkout's refs failed: %v", err)
 	}
-	if err := h.refresh(); err != nil {
+	if err := h.refresh(); errors.Is(err, errCopied) {
+		return err
+	} else if err != nil {
 		h.warn("push recorded, but refreshing the cache failed: %v", err)
 	} else {
 		if err := h.st.incomplete(true); err != nil {
@@ -348,18 +311,15 @@ func firstPushHead(head string, v eventlog.View, changes map[eventlog.RefName]*e
 	return value, err == nil
 }
 
-// write stores the objects of ev, commits it on ownTip and sets the own
+// write stores the objects of ev, commits it on the own log and sets the own
 // checkout repo's log and plain refs to post in one transaction; if that
 // fails, the log alone, then each plain ref that can be stored.
-func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, post eventlog.View) error {
+func (h *helper) write(c git.Repo, format string, ev eventlog.Event, post eventlog.View) error {
 	f, err := folder.Create(h.root, format)
 	if err != nil {
 		return err
 	}
-	h.f = f
-	if h.c != nil {
-		h.c.f = f
-	}
+	h.f, h.c.f = f, f
 	if err := h.f.InitCheckout(h.self, format); err != nil {
 		return err
 	}
@@ -367,6 +327,7 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, pos
 	if err := folder.RemoveLocks(own); err != nil {
 		return err
 	}
+	ownTip := h.st.ownTip
 	if ownTip == "" {
 		// An unreadable log looks like none; only a repo just created has none.
 		if _, err := h.f.Repo(h.self).Run("for-each-ref", "refs/syncfolder/log"); err != nil {
@@ -413,6 +374,7 @@ func (h *helper) write(c git.Repo, format, ownTip string, ev eventlog.Event, pos
 			return err
 		}
 	}
+	h.c.pushed = ev.ID
 	if _, _, err := setHead(g, post, stored); err != nil {
 		h.warn("push recorded, but setting HEAD in the checkout's snapshot failed: %v", err)
 	}

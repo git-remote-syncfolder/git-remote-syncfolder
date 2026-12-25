@@ -14,7 +14,7 @@ import (
 // objects are present, so a missing one was deleted, not delayed; a store
 // that has not synced at all is left alone.
 func (h *helper) repair() error {
-	if h.self == "" || h.gitDir == "" || h.st.split {
+	if h.self == "" || h.gitDir == "" {
 		return nil
 	}
 	if _, err := os.Stat(h.f.Path("objects", "pack")); err != nil {

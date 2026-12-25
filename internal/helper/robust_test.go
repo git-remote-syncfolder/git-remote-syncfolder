@@ -239,69 +239,32 @@ func TestRobustStaleTmpRefCleanedUp(t *testing.T) {
 	}
 }
 
-// TestRobustFailedSplitPushKeepsID: a copy at the same location picks a new ID
-// for the re-push, but stores it only once the push is recorded, so a failed
-// push keeps the old ID and the retry detects the split again.
-func TestRobustFailedSplitPushKeepsID(t *testing.T) {
+// TestFailedRepairStopsPush: a push does not go on after a failed repair, whose
+// refresh may have noticed that the checkout was copied.
+func TestFailedRepairStopsPush(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("permission checks do not apply to root")
 	}
 	root := isolate(t)
-	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
-	dir := filepath.Join(root, "a")
-	a := newCheckout(t, dir, string(f1))
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
 	a.commit("x")
 	a.mustPush(branch("main"))
-	id := a.id()
-
-	held := filepath.Join(root, "held")
-	copyTree(t, dir, held)
-	copyTree(t, string(f1), string(f2))
-	gitIn(t, held, "remote", "set-url", "origin", "syncfolder::"+string(f2))
-	y := a.commit("y")
-	a.mustPush(branch("main"))
-
-	// Put the copy at dir, as the other machine of a cloned pair has it.
-	orig := filepath.Join(root, "orig")
-	if err := os.Rename(dir, orig); err != nil {
-		t.Fatal(err)
+	pack := dataFolder(t, f).Path("objects", "pack")
+	for name := range snapshot(t, pack) {
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Rename(held, dir); err != nil {
-		t.Fatal(err)
-	}
-	a2 := checkout{t: t, dir: dir, folder: string(f2)}
-	a2.commit("z")
-	a2.mustPush(branch("main"))
-
-	// The sync tool lets the original's copy of the shared checkout repo win:
-	// a2 lost its push and must re-push it under a new ID.
-	os.RemoveAll(dataFolder(t, string(f2)).Path(id + ".git"))
-	copyTree(t, dataFolder(t, string(f1)).Path(id+".git"), dataFolder(t, string(f2)).Path(id+".git"))
-	copyTree(t, dataFolder(t, string(f1)).Path("objects"), dataFolder(t, string(f2)).Path("objects"))
-	expectRefs(t, a2.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y})
-
-	// The store cannot take the new pack, so the re-push fails before it is
-	// recorded.
-	a2.commit("w")
-	pack := dataFolder(t, string(f2)).Path("objects", "pack")
 	if err := os.Chmod(pack, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(pack, 0o755)
-	if err := a2.push(branch("main")); err == nil {
-		t.Fatal("push into a read-only store succeeded")
-	}
-	if got := a2.id(); got != id {
-		t.Fatalf("failed push changed the checkout ID to %s", got)
-	}
-
-	if err := os.Chmod(pack, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	a2.mustPush(branch("main"))
-	if got := a2.id(); got == id || !folder.ValidID(got) {
-		t.Fatalf("retried push did not take a new checkout ID: %s", got)
+	h := a.session()
+	defer h.close()
+	if err := h.refreshComplete(true); err == nil || !strings.Contains(err.Error(), "restoring lost objects failed") {
+		t.Fatalf("refresh before a push after a failed repair: %v", err)
 	}
 }
 

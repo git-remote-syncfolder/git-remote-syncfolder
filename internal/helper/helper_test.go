@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -699,13 +700,21 @@ func TestPushRefusals(t *testing.T) {
 }
 
 // TestCopiedCheckoutTakesNewID: a copy that keeps the same location, as a
-// cloned machine does, is noticed by split detection and takes a new ID.
+// cloned machine does, stops once the original replaced its log, and goes on
+// with a new ID. The pushes it lost are pushed again by hand.
 func TestCopiedCheckoutTakesNewID(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)
 	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
 	dir := filepath.Join(root, "a")
-	a := newCheckout(t, dir, string(f1))
+	a, c := newCheckout(t, dir, string(f1)), newCheckout(t, filepath.Join(root, "c"), string(f1))
+	dev := pushSpec{"refs/heads/main", "refs/heads/dev"}
+	c1 := c.commit("c1")
+	c.mustPush(dev)
+	peer, heldPeer := c.id()+".git", filepath.Join(root, "held-peer")
+	copyTree(t, dataFolder(t, string(f1)).Path(peer), heldPeer)
+	c.commit("c2")
+	c.mustPush(dev)
 	a.commit("x")
 	a.mustPush(branch("main"))
 	id := a.id()
@@ -732,68 +741,196 @@ func TestCopiedCheckoutTakesNewID(t *testing.T) {
 	z := a2.commit("z")
 	a2.mustPush(branch("main"))
 
-	// The sync tool lets the original's copy of the checkout repo win.
+	// The sync tool lets the original's copy of the checkout repo win; its pack
+	// is still missing. Another copied checkout's log is replaced too.
 	os.RemoveAll(dataFolder(t, string(f2)).Path(id + ".git"))
 	copyTree(t, dataFolder(t, string(f1)).Path(id+".git"), dataFolder(t, string(f2)).Path(id+".git"))
-	copyTree(t, dataFolder(t, string(f1)).Path("objects"), dataFolder(t, string(f2)).Path("objects"))
+	os.RemoveAll(dataFolder(t, string(f2)).Path(peer))
+	copyTree(t, heldPeer, dataFolder(t, string(f2)).Path(peer))
 
-	expectRefs(t, a2.list(), map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y})
-	gitIn(t, a2.dir, "branch", "feature")
-	a2.mustPush(branch("feature"))
-	newID := a2.id()
-	if newID == id {
+	stops := func(h *helper) error {
+		t.Helper()
+		defer h.close()
+		err := h.refresh()
+		if !errors.Is(err, errCopied) {
+			t.Fatalf("refresh of a copied checkout: %v", err)
+		}
+		return err
+	}
+	lock := filepath.Join(a2.dir, ".git", "config.lock")
+	if err := os.WriteFile(lock, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	stops(a2.session())
+	logRef := dataFolder(t, string(f2)).Path(id+".git", "refs", "syncfolder", "log")
+	if err := os.Rename(logRef, lock+"-log"); err != nil {
+		t.Fatal(err)
+	}
+	stops(a2.session()) // the original's log has not arrived yet
+	if err := os.Rename(lock+"-log", logRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if a2.id() != id {
+		t.Fatal("the ID changed despite a locked config")
+	}
+	early := a2.session()
+	var stderr strings.Builder
+	a2.stderr = &stderr
+	if err := stops(a2.session()); !strings.Contains(err.Error(), "run the command again") || !strings.Contains(stderr.String(), "push them again") {
+		t.Fatalf("no hint what to do: %v\n%s", err, stderr.String())
+	}
+	if a2.id() == id {
 		t.Fatal("copied checkout kept its ID")
 	}
-	if _, err := os.Stat(filepath.Join(a2.dir, ".git", "syncfolder", id)); !os.IsNotExist(err) {
-		t.Fatalf("old cache kept: %v", err)
+	if err := early.refresh(); err == nil { // it still has the old ID
+		t.Fatal("a session with the old ID goes on")
 	}
-	// Both commits survive: the newest is main, the loser's commit is a
-	// conflict ref named after its checkout ID.
-	refs := a2.list()
-	if refs["refs/heads/main"] == z {
-		expectRefs(t, refs, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": z, "refs/heads/sync-conflict/" + eventlog.ShortID(id) + "/main": y, "refs/heads/feature": z})
-	} else {
-		expectRefs(t, refs, map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": y, "refs/heads/sync-conflict/" + eventlog.ShortID(newID) + "/main": z, "refs/heads/feature": z})
+	early.close()
+
+	copyTree(t, dataFolder(t, string(f1)).Path("objects"), dataFolder(t, string(f2)).Path("objects"))
+	got := a2.list()
+	delete(got, "HEAD")
+	expectRefs(t, got, map[string]string{"refs/heads/main": y, "refs/heads/dev": c1})
+	a2.mustPush(pushSpec{"refs/heads/main", "refs/heads/feature"})
+	got = a2.list()
+	delete(got, "HEAD")
+	expectRefs(t, got, map[string]string{"refs/heads/main": y, "refs/heads/dev": c1, "refs/heads/feature": z})
+}
+
+// TestCopyNoticedAfterReset: a reset of the cache does not forget this
+// checkout's last push, even while its objects are missing.
+func TestCopyNoticedAfterReset(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
+	a.commit("x")
+	a.mustPush(branch("main"))
+	b.commit("b")
+	b.mustPush(pushSpec{"refs/heads/main", "refs/heads/dev"})
+	data := dataFolder(t, f)
+	own, peer := data.Path(a.id()+".git"), data.Path(b.id()+".git")
+	held := filepath.Join(root, "held")
+	copyTree(t, own, held)
+	a.commit("y")
+	a.mustPush(branch("main"))
+
+	// b's log is gone, which resets the cache, and so are all packs.
+	for _, dir := range []string{peer, data.Path("objects", "pack")} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.list()
+
+	// Then a's log is replaced by that of a copy, which lacks the last push.
+	if err := os.RemoveAll(own); err != nil {
+		t.Fatal(err)
+	}
+	copyTree(t, held, own)
+	h := a.session()
+	defer h.close()
+	if err := h.refresh(); !errors.Is(err, errCopied) {
+		t.Fatalf("refresh of a copied checkout: %v", err)
 	}
 }
 
-// TestCopiedCheckoutLostDeleteFreesName: a lost delete pushed again by a copy
-// at the same location frees the name for the push that carries it.
-func TestCopiedCheckoutLostDeleteFreesName(t *testing.T) {
+// TestUnreadableOwnLogAfterReset: if a reset forgets this checkout's last push
+// and the own log cannot restore it, a copy could go unnoticed, so it stops.
+func TestUnreadableOwnLogAfterReset(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)
-	f1, f2 := folder.Folder(filepath.Join(root, "f1")), folder.Folder(filepath.Join(root, "f2"))
-	dir := filepath.Join(root, "a")
-	a := newCheckout(t, dir, string(f1))
-	x := a.commit("x")
+	f := filepath.Join(root, "folder")
+	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
+	a.commit("x")
 	a.mustPush(branch("main"))
-	gitIn(t, a.dir, "branch", "tmp/a", x)
-	a.mustPush(branch("tmp/a"))
-	id := a.id()
+	b.commit("b")
+	b.mustPush(pushSpec{"refs/heads/main", "refs/heads/dev"})
+	a.list()
 
-	held := filepath.Join(root, "held")
-	copyTree(t, dir, held)
-	copyTree(t, string(f1), string(f2))
-	gitIn(t, held, "remote", "set-url", "origin", "syncfolder::"+string(f2))
-	orig := filepath.Join(root, "orig")
-	if err := os.Rename(dir, orig); err != nil {
+	// b's log is gone, which resets the cache, and a's log lacks its commits.
+	data := dataFolder(t, f)
+	own := data.Path(a.id()+".git", "objects")
+	if err := os.RemoveAll(data.Path(b.id() + ".git")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(held, dir); err != nil {
+	if err := os.RemoveAll(own); err != nil {
 		t.Fatal(err)
 	}
-	a2 := checkout{t: t, dir: dir, folder: string(f2)}
-	a2.mustPush(pushSpec{"", "refs/heads/tmp/a"})
+	if err := os.MkdirAll(filepath.Join(own, "pack"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	h := a.session()
+	defer h.close()
+	if err := h.refresh(); !errors.Is(err, errCopied) {
+		t.Fatalf("refresh without the last push: %v", err)
+	}
+}
 
-	// The sync tool lets the original's older copy of the shared checkout repo
-	// win, losing the delete.
-	os.RemoveAll(dataFolder(t, string(f2)).Path(id + ".git"))
-	copyTree(t, dataFolder(t, string(f1)).Path(id+".git"), dataFolder(t, string(f2)).Path(id+".git"))
+// writerFunc runs on each write.
+type writerFunc func()
 
-	a2.mustPush(pushSpec{"refs/heads/main", "refs/heads/tmp"})
-	refs := a2.list()
-	if _, ok := refs["refs/heads/tmp/a"]; ok || refs["refs/heads/tmp"] != x {
-		t.Fatalf("refs = %v, want tmp at %s and no tmp/a", refs, x)
+func (f writerFunc) Write(p []byte) (int, error) { f(); return len(p), nil }
+
+// TestLogReplacedDuringPush: a push fails if the log of a copy, which contains
+// all pushes but this one, replaces the own log before the push is done.
+func TestLogReplacedDuringPush(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission checks do not apply to root")
+	}
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a := newCheckout(t, filepath.Join(root, "a"), f)
+	a.commit("x")
+	a.mustPush(branch("main"))
+	id, data := a.id(), dataFolder(t, f)
+	own, held := data.Path(id+".git"), filepath.Join(root, "held")
+	copyTree(t, own, held)
+
+	// The failing repack warns after the push moved the log.
+	packs := filepath.Join(own, "objects", "pack")
+	if err := os.Chmod(packs, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	replaced := false
+	a.stderr = writerFunc(func() {
+		if replaced {
+			return
+		}
+		replaced = true
+		if err := errors.Join(os.Chmod(packs, 0o755), os.RemoveAll(own)); err != nil {
+			t.Error(err)
+		}
+		copyTree(t, held, own)
+	})
+	a.commit("y")
+	if err := a.push(branch("main")); !replaced || !errors.Is(err, errCopied) {
+		t.Fatalf("push whose log was replaced (%v): %v", replaced, err)
+	}
+	if a.id() == id {
+		t.Fatal("the checkout keeps its ID")
+	}
+}
+
+// TestSessionStopsOnceIDChanged: a session does not go on with an ID that
+// another one replaced, even if the log in the folder looks right.
+func TestSessionStopsOnceIDChanged(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	a := newCheckout(t, filepath.Join(root, "a"), filepath.Join(root, "folder"))
+	a.commit("x")
+	a.mustPush(branch("main"))
+	early := a.session()
+	defer early.close()
+	if err := a.session().newID(); err != nil {
+		t.Fatal(err)
+	}
+	if err := early.refresh(); err == nil {
+		t.Fatal("a session with the old ID goes on")
 	}
 }
 

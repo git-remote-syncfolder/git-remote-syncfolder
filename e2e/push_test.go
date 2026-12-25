@@ -36,12 +36,15 @@ func (w *world) logMessage(m *machine) string {
 }
 
 // replaceLog replaces a checkout's push log with one event, for seeding old
-// states.
+// states. It drops the cache, as the checkout would count as copied.
 func (w *world) replaceLog(m *machine, msg string) {
 	repo := dataPath(w.t, m.folder, w.id(m)+".git")
 	tree := strings.TrimSpace(w.git("", "--git-dir="+repo, "mktree"))
 	commit := strings.TrimSpace(w.git("", "--git-dir="+repo, "commit-tree", tree, "-m", msg))
 	w.git("", "--git-dir="+repo, "update-ref", "refs/syncfolder/log", commit)
+	if err := os.RemoveAll(filepath.Join(m.work, ".git", "syncfolder")); err != nil {
+		w.t.Fatal(err)
+	}
 }
 
 // folderHEAD returns the HEAD of a checkout's repo in a folder replica.

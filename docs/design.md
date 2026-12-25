@@ -307,8 +307,8 @@ read the peer's refs.
 1. Derive the 32-hex-digit checkout ID from a local random seed
    (`remote.{name}.syncfolderid`), the machine ID (or hostname) and the absolute Git
    common directory. Moving to another path or machine normally changes the ID.
-2. A cloned VM can keep the same ID. Compare this checkout's accepted log with its
-   last known tip, `refs/syncfolder/self`. If the log no longer descends from that
-   tip, another copy has written under the same ID.
-3. On the next push, take a new ID and replay the latest lost change for each ref
-   not in the new push. This check only covers history under the current ID.
+2. A cloned VM can keep the same ID. Before anything else, compare this checkout's log in the
+   folder with its last known tip, `refs/syncfolder/self`. If the log does not descend from
+   that tip, another copy has written under the same ID.
+3. Take a new ID and stop the command: run it again, and push again what the other copy's log
+   replaced. This check only covers history under the current ID.

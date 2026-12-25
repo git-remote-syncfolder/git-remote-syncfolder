@@ -1391,15 +1391,12 @@ func TestCopiedCheckout(t *testing.T) {
 	// Sync the two replicas with Syncthing-style conflict copies (a wins).
 	syncBoth(t, a.folder, a2.folder)
 
-	// Next push/fetch from the copy: fetch sees a's commit and warns that the
-	// log does not descend, then the push re-publishes under a new id.
+	// The copy's next fetch notices a's log, takes a new ID and stops.
 	_, stderr, err := w.gitSplit(a2AtA.work, "fetch", "origin")
-	if err != nil {
-		t.Fatalf("fetch from the copy: %v\n%s", err, stderr)
+	if err == nil || !strings.Contains(stderr, "does not descend") {
+		t.Fatalf("split not detected: %v\n%s", err, stderr)
 	}
-	if !strings.Contains(stderr, "does not descend") {
-		t.Fatalf("split not detected:\n%s", stderr)
-	}
+	w.git(a2AtA.work, "fetch", "origin")
 	w.git(a2AtA.work, "merge", "origin/main", "-m", "merge y")
 	w.git(a2AtA.work, "push", "origin", "main")
 	if got := w.id(a2AtA); got == id {

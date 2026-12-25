@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -179,32 +180,22 @@ func folderPath(base, url string) (string, error) {
 	return filepath.Abs(url)
 }
 
-// newID gives the checkout a new random seed and ID.
+// newID gives the checkout a new random seed and the ID derived from it.
 func (h *helper) newID() error {
-	seed, err := randomSeed()
-	if err != nil {
-		return err
-	}
-	return h.setID(seed)
-}
-
-// randomSeed returns a new random seed.
-func randomSeed() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		return "", err
+		return err
 	}
-	return hex.EncodeToString(b), nil
-}
-
-// setID stores seed and sets the checkout ID derived from it.
-func (h *helper) setID(seed string) error {
+	seed := hex.EncodeToString(b)
+	if _, err := h.work.Run("config", "remote."+h.remote+".syncfolderid", seed); err != nil {
+		return err
+	}
 	h.self = CheckoutID(seed, h.gitDir)
-	_, err := h.work.Run("config", "remote."+h.remote+".syncfolderid", seed)
-	return err
+	return nil
 }
 
-// refresh locks and refreshes the cache, which is temporary without a checkout ID.
+// refresh locks and refreshes the cache, which is temporary without a checkout
+// ID. A copied checkout takes a new ID and stops.
 func (h *helper) refresh() (err error) {
 	if h.c == nil {
 		dir := filepath.Join(h.gitDir, "syncfolder", h.self)
@@ -218,9 +209,24 @@ func (h *helper) refresh() (err error) {
 			return err
 		}
 		h.c.stderr = h.stderr
+		// A copied checkout changes its ID under this lock.
+		if h.self != "" {
+			seed, err := h.work.Run("config", "remote."+h.remote+".syncfolderid")
+			if err != nil || CheckoutID(seed, h.gitDir) != h.self {
+				return errors.New("the checkout ID has changed; run the command again")
+			}
+		}
 	}
 	h.c.quiet, h.c.merge = h.quiet, h.merge
 	st, err := h.c.refresh()
+	if errors.Is(err, errCopied) {
+		// Said first, as no later session knows once the ID has changed.
+		h.warn("the last pushes of this checkout may be missing from the folder: push them again")
+		if idErr := h.newID(); idErr != nil {
+			return fmt.Errorf("%w; it needs a new checkout ID: %w", err, idErr)
+		}
+		return fmt.Errorf("%w; it has a new checkout ID now, so run the command again", err)
+	}
 	if err != nil {
 		return err
 	}
@@ -237,7 +243,7 @@ func (h *helper) refreshComplete(forPush bool) error {
 	}
 	if forPush {
 		if err := h.repair(); err != nil {
-			h.warn("restoring lost objects failed: %v", err)
+			return fmt.Errorf("restoring lost objects failed: %w", err)
 		}
 	}
 	return h.st.incomplete(forPush)
