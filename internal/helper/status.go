@@ -148,8 +148,8 @@ func printStatus(out io.Writer, v eventlog.View, self string) {
 	for _, d := range v.Dropped {
 		hidden = append(hidden, droppedWhy(d))
 	}
-	for _, ig := range v.Ignored {
-		hidden = append(hidden, ig.Ref.String()+": "+ig.Reason)
+	if why := headWhy(v); why != "" {
+		hidden = append(hidden, "HEAD: "+why)
 	}
 	if len(hidden) > 0 {
 		slices.Sort(hidden)

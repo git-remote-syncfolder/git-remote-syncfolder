@@ -348,10 +348,8 @@ func TestViewHeadDroppedWithClashingTarget(t *testing.T) {
 	}, graph)
 	checkView(t, v, map[string]string{"refs/heads/Main": "d2", "refs/heads/sync-conflict/A/main": "c1"})
 	checkClash(t, v, "refs/heads/main", "refs/heads/Main", "refs/heads/sync-conflict/A/main", "c1")
-	if !slices.ContainsFunc(v.Ignored, func(ig Ignored) bool {
-		return ig.Ref == Head && ig.Reason == "HEAD points to refs/heads/main, which is not shown"
-	}) {
-		t.Fatalf("ignored = %v, want the dropped HEAD target", v.Ignored)
+	if h, ok := v.Hidden[Head]; !ok || h.Value().String() != "refs/heads/main" {
+		t.Fatalf("hidden = %v, want the HEAD with a dropped target", v.Hidden)
 	}
 }
 
@@ -362,10 +360,8 @@ func TestViewHeadDroppedWithDeletedTarget(t *testing.T) {
 		ev(t, "e3", "B", 3, "HEAD updated to refs/heads/main\n"),
 	}, graph)
 	checkView(t, v, map[string]string{})
-	if !slices.ContainsFunc(v.Ignored, func(ig Ignored) bool {
-		return ig.Ref == Head && ig.Reason == "HEAD points to refs/heads/main, which is not shown"
-	}) {
-		t.Fatalf("ignored = %v, want the deleted HEAD target", v.Ignored)
+	if h, ok := v.Hidden[Head]; !ok || h.Value().String() != "refs/heads/main" {
+		t.Fatalf("hidden = %v, want the HEAD with a deleted target", v.Hidden)
 	}
 }
 

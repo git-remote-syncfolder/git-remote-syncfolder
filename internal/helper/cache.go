@@ -580,12 +580,11 @@ func (c *cache) writeView(v eventlog.View) error {
 	if err != nil {
 		return err
 	}
-	// Only HEAD can be ignored.
-	for _, ig := range v.Ignored {
+	if why := headWhy(v); why != "" {
 		if hasHead {
-			c.warn("%s; using %s", ig.Reason, head.String())
+			c.warn("%s; using %s", why, head.String())
 		} else {
-			c.warn("%s; no branch to use", ig.Reason)
+			c.warn("%s; no branch to use", why)
 		}
 	}
 	var diverged []eventlog.RefName

@@ -34,10 +34,8 @@ func canonView(v View) string {
 	for _, d := range dropped {
 		b.WriteString("dropped " + d.ConflictRef.name + " " + d.Ref.name + " " + d.Clash.name + " " + d.Kept.name + " " + d.ID + " " + d.Value.String() + "\n")
 	}
-	ignored := slices.Clone(v.Ignored)
-	slices.SortFunc(ignored, func(x, y Ignored) int { return compareRefs(x.Ref, y.Ref) })
-	for _, ig := range ignored {
-		b.WriteString("ignored " + ig.Ref.name + " " + ig.Reason + "\n")
+	for _, ref := range slices.SortedFunc(maps.Keys(v.Hidden), compareRefs) {
+		b.WriteString("hidden " + ref.name + " " + v.Hidden[ref].Clash.name + " " + v.Hidden[ref].Value().String() + "\n")
 	}
 	return b.String()
 }

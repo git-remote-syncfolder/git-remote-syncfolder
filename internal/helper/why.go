@@ -43,6 +43,15 @@ func droppedWhy(d eventlog.Collision) string {
 	return fmt.Sprintf("%s: conflict ref of %s, clashes with %s", name, ref, shortRef(d.Kept.String()))
 }
 
+// headWhy explains why the HEAD of v is not shown, or returns "".
+func headWhy(v eventlog.View) string {
+	head, ok := v.Hidden[eventlog.Head]
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("HEAD points to %s, which is not shown", head.Value())
+}
+
 // viewWarnings lists what a fetch warns about the view on every refresh: each
 // conflict ref of a clash and each conflict ref not shown, sorted.
 func viewWarnings(v eventlog.View) []string {

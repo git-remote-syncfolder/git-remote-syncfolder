@@ -53,7 +53,6 @@ func (rv RefView) Value() Value {
 type Conflict struct {
 	Entry
 	ConflictRef, Clash RefName
-	view               RefView
 }
 
 // Collision is a conflict ref that is not shown because it clashes with Kept.
@@ -62,59 +61,34 @@ type Collision struct {
 	Kept RefName
 }
 
-// Ignored is a HEAD that is not shown, with the reason.
-type Ignored struct {
-	Ref    RefName
-	Reason string
-	view   RefView
+// Hidden is a ref with live entries that is not shown under its name: it lost to
+// the shown name Clash, or is a HEAD whose target is not shown.
+type Hidden struct {
+	RefView
+	Clash RefName
 }
 
-// View is the combined view of all logs: each shown ref, the conflict
-// refs by name, the conflict refs not shown, and a HEAD not shown.
+// View is the combined view of all logs: each ref with live entries, shown or
+// hidden, the conflict refs by name, and the conflict refs not shown.
 type View struct {
 	Refs      map[RefName]RefView
+	Hidden    map[RefName]Hidden
 	Conflicts map[RefName]Conflict
 	Dropped   []Collision
-	Ignored   []Ignored
 }
 
-// Ref returns the view of a ref whose entries are shown under its name or as
-// conflict refs, are not shown, or are a HEAD that is not shown.
+// Ref returns the view of a ref, shown or hidden.
 func (v View) Ref(name RefName) RefView {
 	if rv, ok := v.Refs[name]; ok {
 		return rv
 	}
-	for _, ig := range v.Ignored {
-		if ig.Ref == name {
-			return ig.view
-		}
-	}
-	for _, c := range v.Conflicts {
-		if c.Ref == name {
-			return c.view
-		}
-	}
-	for _, d := range v.Dropped {
-		if d.Ref == name {
-			return d.view
-		}
-	}
-	return RefView{}
+	return v.Hidden[name].RefView
 }
 
 // Clash returns the shown name that ref lost to because the names clash.
 func (v View) Clash(ref RefName) (RefName, bool) {
-	for _, c := range v.Conflicts {
-		if c.Ref == ref && c.Clash != (RefName{}) {
-			return c.Clash, true
-		}
-	}
-	for _, d := range v.Dropped {
-		if d.Ref == ref && d.Clash != (RefName{}) {
-			return d.Clash, true
-		}
-	}
-	return RefName{}, false
+	clash := v.Hidden[ref].Clash
+	return clash, clash != RefName{}
 }
 
 // Merge shows ref, a shown one, at value, a merge of the live entries parts,
@@ -322,13 +296,14 @@ func settle(candidates []candidate) View {
 		return strings.Compare(x.name.name, y.name.name)
 	})
 
-	v := View{Refs: map[RefName]RefView{}, Conflicts: map[RefName]Conflict{}}
+	v := View{Refs: map[RefName]RefView{}, Hidden: map[RefName]Hidden{}, Conflicts: map[RefName]Conflict{}}
 	kept := keptNames{}
 	for _, n := range candidates {
-		c := Conflict{Entry: n.entry, ConflictRef: n.name, view: *n.rv}
+		c := Conflict{Entry: n.entry, ConflictRef: n.name}
 		k, clashes := kept.clash(c.ConflictRef)
 		if clashes && n.ref {
 			c.Clash = k
+			v.Hidden[n.name] = Hidden{*n.rv, k}
 			if n.conflict != (RefName{}) {
 				c.ConflictRef = n.conflict
 				k, clashes = kept.clash(c.ConflictRef)
@@ -349,7 +324,7 @@ func settle(candidates []candidate) View {
 		if target, ok := head.live[0].Value.Ref(); ok {
 			if _, shown := v.Refs[target]; !shown {
 				delete(v.Refs, Head)
-				v.Ignored = append(v.Ignored, Ignored{Head, "HEAD points to " + target.String() + ", which is not shown", head})
+				v.Hidden[Head] = Hidden{RefView: head}
 			}
 		}
 	}
@@ -469,16 +444,10 @@ func (v View) Values() map[RefName]Value {
 // ref or not.
 func (v View) PushTargets() map[RefName]Value {
 	m := v.Values()
-	add := func(c Conflict) {
-		if _, ok := m[c.Ref]; !ok && c.Clash != (RefName{}) {
-			m[c.Ref] = c.Value
+	for ref, h := range v.Hidden {
+		if _, shown := m[ref]; !shown && h.Clash != (RefName{}) {
+			m[ref] = h.live[0].Value
 		}
-	}
-	for _, c := range v.Conflicts {
-		add(c)
-	}
-	for _, d := range v.Dropped {
-		add(d.Conflict)
 	}
 	return m
 }
