@@ -20,8 +20,7 @@ func (h *helper) repair() error {
 	if _, err := os.Stat(h.f.Path("objects", "pack")); err != nil {
 		return nil
 	}
-	format := h.f.Format()
-	if working, err := h.work.Run("rev-parse", "--show-object-format"); err != nil || working != format {
+	if working, err := h.work.Run("rev-parse", "--show-object-format"); err != nil || working != h.f.Format() {
 		return err
 	}
 	values := kept(h.st.events)
@@ -49,7 +48,7 @@ func (h *helper) repair() error {
 	if err != nil || len(missing) == 0 {
 		return err
 	}
-	if err := h.f.InitCheckout(h.self, format); err != nil {
+	if err := h.f.InitCheckout(h.self); err != nil {
 		return err
 	}
 	if err := h.f.WriteObjects(g, filepath.Join(h.f.Path(h.self+".git"), "syncfolder"), asLines(missing)); err != nil {

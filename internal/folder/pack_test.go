@@ -39,7 +39,7 @@ func newPackFixture(t *testing.T, format string) *packFixture {
 		t.Fatal(err)
 	}
 	id := "0123456789abcdef0123456789abcdef"
-	if err := f.InitCheckout(id, format); err != nil {
+	if err := f.InitCheckout(id); err != nil {
 		t.Fatal(err)
 	}
 	return &packFixture{t: t, f: f, g: git.Bare(filepath.Join(root, "repo")), id: id, stage: filepath.Join(root, "stage")}
@@ -216,7 +216,7 @@ func TestCompactKeepsObjectsAndShrinks(t *testing.T) {
 			for i := range pushes {
 				fx.writePack(fmt.Sprintf("c%d", i))
 				written := fx.packNames()
-				if err := fx.f.Compact(fx.id, format); err != nil {
+				if err := fx.f.Compact(fx.id); err != nil {
 					t.Fatal(err)
 				}
 				fx.age()
@@ -270,7 +270,7 @@ func TestCompactDefersMergedInputs(t *testing.T) {
 	}
 
 	for range 2 {
-		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+		if err := fx.f.Compact(fx.id); err != nil {
 			t.Fatal(err)
 		}
 		if got := fx.packCount(); got != 9 {
@@ -283,14 +283,14 @@ func TestCompactDefersMergedInputs(t *testing.T) {
 		t.Fatalf("tiers = %v, want the new pack in the inputs' tier", fx.tierCounts())
 	}
 	before = fx.objects()
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.packCount(); got != 10 {
 		t.Fatalf("packs = %d, want the eight inputs, the merged one and the new one", got)
 	}
 	fx.age()
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.packNames(); len(got) != 2 {
@@ -325,14 +325,14 @@ func TestCompactKeepsIncompletePack(t *testing.T) {
 
 	for range 4 {
 		fx.age()
-		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+		if err := fx.f.Compact(fx.id); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("incomplete pack %s was deleted: %v", name, err)
 		}
 	}
-	packs, err := fx.f.completePacks("sha1")
+	packs, err := fx.f.completePacks()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestCompactVerifiesCover(t *testing.T) {
 	restore := flipMiddle(t, fx.f.Path("objects", "pack", cover))
 	fx.age()
 	for range 2 {
-		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+		if err := fx.f.Compact(fx.id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -397,7 +397,7 @@ func TestCompactVerifiesDeletion(t *testing.T) {
 	restore := flipMiddle(t, fx.f.Path("objects", "pack", first[0]))
 	fx.age()
 	for range 2 {
-		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+		if err := fx.f.Compact(fx.id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -423,7 +423,7 @@ func TestCompactVerifiesInput(t *testing.T) {
 	restore := flipMiddle(t, fx.f.Path("objects", "pack", names[0]))
 	fx.age()
 	for range 2 {
-		if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+		if err := fx.f.Compact(fx.id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -469,7 +469,7 @@ func TestStorePackStampsEntryTime(t *testing.T) {
 	if err := fx.f.storePack(fx.stage, hash); err != nil {
 		t.Fatal(err)
 	}
-	packs, err := fx.f.completePacks("sha1")
+	packs, err := fx.f.completePacks()
 	if err != nil || len(packs) != 1 {
 		t.Fatalf("complete packs = %v, %v; want one", packs, err)
 	}
@@ -529,7 +529,7 @@ func TestStorePackRepairsDestination(t *testing.T) {
 			if got := fx.objects(); !slices.Equal(before, got) {
 				t.Fatalf("object set changed: %d before, %d after", len(before), len(got))
 			}
-			if packs, err := fx.f.completePacks("sha1"); err != nil || len(packs) != 1 {
+			if packs, err := fx.f.completePacks(); err != nil || len(packs) != 1 {
 				t.Fatalf("complete packs = %v, %v; want the repaired pack", packs, err)
 			}
 			if !fx.f.verifyPack(names[0], sha1.Size, sha1.New) {
@@ -572,7 +572,7 @@ func TestStoreWithReverseIndexes(t *testing.T) {
 	for i := range 7 {
 		fx.writePack(fmt.Sprintf("new%d", i))
 	}
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.packCount(); got != 9 {
@@ -584,7 +584,7 @@ func TestStoreWithReverseIndexes(t *testing.T) {
 	fx.writeObjects(slices.Concat(garbage, fx.newObjects("kept")))
 	check(old)
 	fx.age()
-	if res, err := fx.f.DropGarbage(fx.id, "sha1", garbage, time.Now(), false); err != nil || !res.WrotePack || res.DeletedPacks != 8 {
+	if res, err := fx.f.DropGarbage(fx.id, garbage, time.Now(), false); err != nil || !res.WrotePack || res.DeletedPacks != 8 {
 		t.Fatalf("GC = %+v, %v; want a new pack and the eight inputs deleted", res, err)
 	}
 	check()
@@ -595,7 +595,7 @@ func TestPackIncomplete(t *testing.T) {
 	for _, format := range []string{"sha1", "sha256"} {
 		fx := newPackFixture(t, format)
 		fx.writePack("x")
-		packs, err := fx.f.completePacks(format)
+		packs, err := fx.f.completePacks()
 		if err != nil || len(packs) != 1 {
 			t.Fatalf("%s: complete packs = %v, %v", format, packs, err)
 		}
@@ -692,7 +692,7 @@ func TestPackIncomplete(t *testing.T) {
 				t.Fatalf("packs = %v, want one", names)
 			}
 			tc.edit(t, fx.f.Path("objects", "pack"), names[0])
-			packs, err := fx.f.completePacks("sha1")
+			packs, err := fx.f.completePacks()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1065,7 +1065,7 @@ func TestPackGeneration(t *testing.T) {
 					}
 					fx.writeObjects(ids)
 				}
-				packs, err := fx.f.completePacks(format)
+				packs, err := fx.f.completePacks()
 				if err != nil {
 					t.Fatal(err)
 				}

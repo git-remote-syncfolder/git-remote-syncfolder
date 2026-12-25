@@ -552,12 +552,11 @@ func TestCacheResetsWhenCheckoutLogIsGone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			format := data.Format()
 			if err := os.RemoveAll(data.Path(a.id() + ".git")); err != nil {
 				t.Fatal(err)
 			}
 			if recreate {
-				if err := data.InitCheckout(a.id(), format); err != nil {
+				if err := data.InitCheckout(a.id()); err != nil {
 					t.Fatal(err)
 				}
 			}

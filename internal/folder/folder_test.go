@@ -215,7 +215,7 @@ func TestInitCheckoutRewritesAlternates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.InitCheckout(id, "sha1"); err != nil {
+	if err := f.InitCheckout(id); err != nil {
 		t.Fatal(err)
 	}
 	alternates := f.Path(id+".git", "objects", "info", "alternates")
@@ -223,7 +223,7 @@ func TestInitCheckoutRewritesAlternates(t *testing.T) {
 		if err := os.WriteFile(alternates, []byte(content), 0o666); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.InitCheckout(id, "sha1"); err != nil {
+		if err := f.InitCheckout(id); err != nil {
 			t.Fatalf("content %q: %v", content, err)
 		}
 		if b, err := os.ReadFile(alternates); err != nil || string(b) != "../../objects\n" {

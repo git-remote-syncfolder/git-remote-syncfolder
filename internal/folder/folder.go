@@ -240,7 +240,7 @@ func createFile(path, content string) error {
 // InitCheckout creates the checkout repo of id unless it is complete: the
 // empty tree for events is written before the alternates, so it never
 // freshens a shared pack.
-func (f Folder) InitCheckout(id, format string) error {
+func (f Folder) InitCheckout(id string) error {
 	if !ValidID(id) {
 		return fmt.Errorf("invalid checkout ID %q", id)
 	}
@@ -249,7 +249,7 @@ func (f Folder) InitCheckout(id, format string) error {
 	if b, err := os.ReadFile(alternates); err == nil && string(b) == "../../objects\n" {
 		return nil
 	}
-	args := []string{"init", "-q", "--bare", "--template=", "--object-format=" + format}
+	args := []string{"init", "-q", "--bare", "--template=", "--object-format=" + f.Format()}
 	if git.AtLeast(2, 45) {
 		args = append(args, "--ref-format=files")
 	}
@@ -360,11 +360,12 @@ func (f Folder) storePack(dir, hash string) error {
 	keep := false
 	if !empty {
 		if _, err := os.Stat(f.Path("objects", "pack", name)); err == nil {
-			hashLen := len(hash) / 2
-			if newHash := hashFor(hashLen); newHash != nil {
-				if _, complete := f.readPack(name, hashLen, newHash); complete {
-					keep = f.verifyPack(name, hashLen, newHash)
-				}
+			hashLen, newHash, err := hashFormat(f.Format())
+			if err != nil {
+				return err
+			}
+			if _, complete := f.readPack(name, hashLen, newHash); complete {
+				keep = f.verifyPack(name, hashLen, newHash)
 			}
 		}
 	}

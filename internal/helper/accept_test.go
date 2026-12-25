@@ -52,10 +52,10 @@ func TestAcceptReplacedLogsTogether(t *testing.T) {
 	}
 
 	idA, idB := strings.Repeat("1", 32), strings.Repeat("2", 32)
-	if err := f.InitCheckout(idA, "sha1"); err != nil {
+	if err := f.InitCheckout(idA); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.InitCheckout(idB, "sha1"); err != nil {
+	if err := f.InitCheckout(idB); err != nil {
 		t.Fatal(err)
 	}
 	change := func(ref, value string, replaces ...string) eventlog.Change {

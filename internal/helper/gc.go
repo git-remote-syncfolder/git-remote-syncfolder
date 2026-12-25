@@ -55,8 +55,7 @@ func GC(args []string) error {
 	if h.self == "" {
 		return fmt.Errorf("remote %q has no checkout ID; fetch or push from this checkout first", r.name)
 	}
-	format := h.f.Format()
-	if format == "" {
+	if h.f.Format() == "" {
 		return fmt.Errorf("%s does not exist yet; push first", h.root)
 	}
 	if _, err := os.Stat(h.f.Path("objects")); err != nil {
@@ -92,10 +91,10 @@ func GC(args []string) error {
 		}
 	}
 	slices.Sort(garbage)
-	if err := h.f.InitCheckout(h.self, format); err != nil {
+	if err := h.f.InitCheckout(h.self); err != nil {
 		return err
 	}
-	res, err := h.f.DropGarbage(h.self, format, garbage, time.Unix(cutoff, 0), confirm)
+	res, err := h.f.DropGarbage(h.self, garbage, time.Unix(cutoff, 0), confirm)
 	if err != nil {
 		return err
 	}

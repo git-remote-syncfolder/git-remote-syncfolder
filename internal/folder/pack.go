@@ -42,17 +42,6 @@ type packIndex struct {
 	packSum []byte
 }
 
-// hashFor returns the hash constructor for a hash length in bytes, or nil.
-func hashFor(hashLen int) func() hash.Hash {
-	switch hashLen {
-	case sha1.Size:
-		return sha1.New
-	case sha256.Size:
-		return sha256.New
-	}
-	return nil
-}
-
 // hashFormat returns the length of format's object hash and a constructor for it.
 func hashFormat(format string) (int, func() hash.Hash, error) {
 	switch format {
@@ -65,8 +54,8 @@ func hashFormat(format string) (int, func() hash.Hash, error) {
 }
 
 // completePacks returns the store's complete packs; incomplete ones are skipped.
-func (f Folder) completePacks(format string) ([]pack, error) {
-	hashLen, newHash, err := hashFormat(format)
+func (f Folder) completePacks() ([]pack, error) {
+	hashLen, newHash, err := hashFormat(f.Format())
 	if err != nil {
 		return nil, err
 	}

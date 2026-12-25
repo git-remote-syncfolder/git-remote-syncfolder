@@ -78,7 +78,7 @@ func TestDropGarbageDeletesGarbageAfterTwoRuns(t *testing.T) {
 			fx.agePack(pack, now.AddDate(-1, 0, 0))
 			cutoff := now.AddDate(0, 0, -14)
 
-			res, err := fx.f.DropGarbage(fx.id, format, g1, cutoff, false)
+			res, err := fx.f.DropGarbage(fx.id, g1, cutoff, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +96,7 @@ func TestDropGarbageDeletesGarbageAfterTwoRuns(t *testing.T) {
 
 			// A run a day later, with the new pack uploaded and old enough.
 			fx.age()
-			res, err = fx.f.DropGarbage(fx.id, format, g1, now, false)
+			res, err = fx.f.DropGarbage(fx.id, g1, now, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +131,7 @@ func TestDropGarbageMarkersStayOutOfCheckout(t *testing.T) {
 	}
 	now := time.Now()
 	fx.age()
-	if _, err := fx.f.DropGarbage(fx.id, "sha1", g, now, false); err != nil {
+	if _, err := fx.f.DropGarbage(fx.id, g, now, false); err != nil {
 		t.Fatal(err)
 	}
 	if !storeHas(1) {
@@ -140,7 +140,7 @@ func TestDropGarbageMarkersStayOutOfCheckout(t *testing.T) {
 	g2, k2 := fx.newObjects("g2"), fx.newObjects("k2")
 	fx.writeObjects(append(slices.Clone(g2), k2...))
 	fx.age()
-	if _, err := fx.f.DropGarbage(fx.id, "sha1", g2, time.Now(), false); err != nil {
+	if _, err := fx.f.DropGarbage(fx.id, g2, time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	if !storeHas(2) {
@@ -234,7 +234,7 @@ func TestDropGarbageKeepsEveryKeptObject(t *testing.T) {
 				}
 			}
 			// The garbage-only packs of this older view must eventually go.
-			initial, err := fx.f.completePacks("sha1")
+			initial, err := fx.f.completePacks()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -262,18 +262,18 @@ func TestDropGarbageKeepsEveryKeptObject(t *testing.T) {
 			}
 			check("before")
 			// The first run uses the garbage set of the older view.
-			if _, err := fx.f.DropGarbage(fx.id, "sha1", garbageIDs, cutoff, false); err != nil {
+			if _, err := fx.f.DropGarbage(fx.id, garbageIDs, cutoff, false); err != nil {
 				t.Fatal(err)
 			}
 			check("after drop")
 			// Age the packs so Compact can act, and let another machine add one.
 			fx.age()
 			addPack(all)
-			if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+			if err := fx.f.Compact(fx.id); err != nil {
 				t.Fatal(err)
 			}
 			check("after compact")
-			if _, err := fx.f.DropGarbage(fx.id, "sha1", garbageIDs, time.Now(), false); err != nil {
+			if _, err := fx.f.DropGarbage(fx.id, garbageIDs, time.Now(), false); err != nil {
 				t.Fatal(err)
 			}
 			check("after second drop")
@@ -295,7 +295,7 @@ func TestDropGarbageDropsGarbageOnlyPacks(t *testing.T) {
 	pack := fx.writeObjects(garbage)
 	now := time.Now()
 	fx.age()
-	res, err := fx.f.DropGarbage(fx.id, "sha1", garbage, now, false)
+	res, err := fx.f.DropGarbage(fx.id, garbage, now, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestDropGarbageYoungPackStays(t *testing.T) {
 	garbage := fx.newObjects("garbage")
 	pack := fx.writeObjects(garbage)
 	fx.agePack(pack, time.Now())
-	res, err := fx.f.DropGarbage(fx.id, "sha1", garbage, time.Now().AddDate(0, 0, -14), false)
+	res, err := fx.f.DropGarbage(fx.id, garbage, time.Now().AddDate(0, 0, -14), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestDropGarbageIgnoresUnverifiedCover(t *testing.T) {
 	fx.agePack(older, old)
 
 	before := fx.packCount()
-	res, err := fx.f.DropGarbage(fx.id, "sha1", g, now.AddDate(0, 0, -14), false)
+	res, err := fx.f.DropGarbage(fx.id, g, now.AddDate(0, 0, -14), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +377,7 @@ func TestDropGarbagePendingAfterVerifiedCovers(t *testing.T) {
 	defer restore()
 	fx.agePack(bad, now.AddDate(-1, 0, 0))
 
-	res, err := fx.f.DropGarbage(fx.id, "sha1", g, now.AddDate(0, 0, -14), false)
+	res, err := fx.f.DropGarbage(fx.id, g, now.AddDate(0, 0, -14), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,14 +401,14 @@ func TestCombineLeavesOutCoveredObjects(t *testing.T) {
 	fx.agePack(cover, now)
 	fx.agePack(input, now.AddDate(-1, 0, 0))
 	before := fx.packNames()
-	res, err := fx.f.DropGarbage(fx.id, "sha1", g, now.AddDate(0, 0, -14), false)
+	res, err := fx.f.DropGarbage(fx.id, g, now.AddDate(0, 0, -14), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.WrotePack || res.PendingPacks != 1 {
 		t.Fatalf("result = %+v, want one new pack and one pending", res)
 	}
-	after, err := fx.f.completePacks("sha1")
+	after, err := fx.f.completePacks()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestCombineFutureInput(t *testing.T) {
 	names := fx.packNames()
 	future := time.Now().Add(24 * time.Hour)
 	fx.agePack(names[0], future)
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
 	var merged string
@@ -468,7 +468,7 @@ func TestCombineFutureInput(t *testing.T) {
 		t.Fatalf("new pack at %v, want at least %v", info.ModTime(), future)
 	}
 	count := fx.packCount()
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.packCount(); got != count {
@@ -487,7 +487,7 @@ func TestConfirmUploads(t *testing.T) {
 		target := fx.writeObjects(slices.Concat(slices.Clone(k), g))
 		now := time.Now()
 		fx.agePack(target, now.AddDate(-1, 0, 0))
-		res, err := fx.f.DropGarbage(fx.id, "sha1", g, now.AddDate(0, 0, -14), true)
+		res, err := fx.f.DropGarbage(fx.id, g, now.AddDate(0, 0, -14), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -504,7 +504,7 @@ func TestConfirmUploads(t *testing.T) {
 		input := fx.writeObjects(slices.Concat(slices.Clone(k), g))
 		now := time.Now()
 		fx.agePack(input, now.AddDate(-1, 0, 0))
-		res, err := fx.f.DropGarbage(fx.id, "sha1", g, now.AddDate(0, 0, -14), true)
+		res, err := fx.f.DropGarbage(fx.id, g, now.AddDate(0, 0, -14), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -514,7 +514,7 @@ func TestConfirmUploads(t *testing.T) {
 		if _, err := os.Stat(fx.f.Path("objects", "pack", input)); err != nil {
 			t.Fatalf("the new pack covered its own run's deletion: %v", err)
 		}
-		res, err = fx.f.DropGarbage(fx.id, "sha1", g, now.AddDate(0, 0, -14), true)
+		res, err = fx.f.DropGarbage(fx.id, g, now.AddDate(0, 0, -14), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -546,7 +546,7 @@ func TestMergeSupersetGetsGeneration(t *testing.T) {
 	for i, name := range subsets {
 		fx.agePack(name, now.Add(-time.Duration(len(subsets)-i)*time.Hour))
 	}
-	before, err := fx.f.completePacks("sha1")
+	before, err := fx.f.completePacks()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,10 +557,10 @@ func TestMergeSupersetGetsGeneration(t *testing.T) {
 	if len(tiers) != 1 {
 		t.Fatalf("tiers = %v, want one", tiers)
 	}
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
-	after, err := fx.f.completePacks("sha1")
+	after, err := fx.f.completePacks()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,17 +580,17 @@ func TestMergeSupersetGetsGeneration(t *testing.T) {
 	if got := fx.packCount(); got != len(before)+1 {
 		t.Fatalf("packs = %d, want %d", got, len(before)+1)
 	}
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.packCount(); got != len(before)+1 {
 		t.Fatalf("second run churned packs to %d", got)
 	}
 	fx.age()
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
-	left, err := fx.f.completePacks("sha1")
+	left, err := fx.f.completePacks()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,10 +616,10 @@ func TestMergeRaisesReusedPack(t *testing.T) {
 	for _, name := range inputs {
 		fx.agePack(name, now.Add(-2*time.Hour))
 	}
-	if err := fx.f.Compact(fx.id, "sha1"); err != nil {
+	if err := fx.f.Compact(fx.id); err != nil {
 		t.Fatal(err)
 	}
-	before, err := fx.f.completePacks("sha1")
+	before, err := fx.f.completePacks()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +634,7 @@ func TestMergeRaisesReusedPack(t *testing.T) {
 	}
 	fx.agePack(merged, now.Add(-3*time.Hour))
 
-	res, err := fx.f.combine(fx.id, "sha1", nil, time.Time{}, false)
+	res, err := fx.f.combine(fx.id, nil, time.Time{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,11 +648,11 @@ func TestMergeRaisesReusedPack(t *testing.T) {
 	if info.ModTime().Before(now.Add(-time.Hour)) {
 		t.Fatalf("reused merge mtime = %v, want raised", info.ModTime())
 	}
-	c, err := fx.f.newCombiner("sha1", nil, time.Time{}, false)
+	c, err := fx.f.newCombiner(nil, time.Time{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := fx.f.completePacks("sha1")
+	current, err := fx.f.completePacks()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ func TestMergeRaisesReusedPack(t *testing.T) {
 			t.Fatalf("input %s is not covered by the raised merge", p.name)
 		}
 	}
-	res, err = fx.f.combine(fx.id, "sha1", nil, time.Time{}, false)
+	res, err = fx.f.combine(fx.id, nil, time.Time{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

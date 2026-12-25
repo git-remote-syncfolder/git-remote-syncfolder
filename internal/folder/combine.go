@@ -48,12 +48,12 @@ type combiner struct {
 }
 
 // newCombiner reads the store and orders its packs by rank.
-func (f Folder) newCombiner(format string, garbage []string, cutoff time.Time, confirm bool) (*combiner, error) {
-	hashLen, newHash, err := hashFormat(format)
+func (f Folder) newCombiner(garbage []string, cutoff time.Time, confirm bool) (*combiner, error) {
+	hashLen, newHash, err := hashFormat(f.Format())
 	if err != nil {
 		return nil, err
 	}
-	packs, err := f.completePacks(format)
+	packs, err := f.completePacks()
 	if err != nil {
 		return nil, err
 	}
@@ -219,8 +219,8 @@ func (c *combiner) tierInputs(packs []pack) []pack {
 
 // combine deletes covered packs, then writes at most one new pack for its
 // inputs. With no garbage it is Compact.
-func (f Folder) combine(id, format string, garbage []string, cutoff time.Time, confirm bool) (CombineResult, error) {
-	c, err := f.newCombiner(format, garbage, cutoff, confirm)
+func (f Folder) combine(id string, garbage []string, cutoff time.Time, confirm bool) (CombineResult, error) {
+	c, err := f.newCombiner(garbage, cutoff, confirm)
 	if err != nil {
 		return CombineResult{}, err
 	}
@@ -250,9 +250,9 @@ func (f Folder) combine(id, format string, garbage []string, cutoff time.Time, c
 		}
 		switch {
 		case drops:
-			err = f.writeGeneratedPack(id, format, c.garbageIDs(inputs), generation, at)
+			err = f.writeGeneratedPack(id, c.garbageIDs(inputs), generation, at)
 		case !mergeOutranks(inputs):
-			err = f.writeGeneratedPack(id, format, mergeIDs(inputs), generation, at)
+			err = f.writeGeneratedPack(id, mergeIDs(inputs), generation, at)
 		default:
 			err = f.writeMergePack(id, inputs, at)
 		}
@@ -346,7 +346,7 @@ func (f Folder) writeMergePack(id string, inputs []pack, at time.Time) error {
 
 // writeGeneratedPack writes ids and markers 1..generation, staged like a push,
 // and dates it at at.
-func (f Folder) writeGeneratedPack(id, format string, ids map[string]bool, generation int, at time.Time) error {
+func (f Folder) writeGeneratedPack(id string, ids map[string]bool, generation int, at time.Time) error {
 	tmp, err := os.MkdirTemp("", "git-remote-syncfolder-combine-")
 	if err != nil {
 		return err
@@ -357,7 +357,7 @@ func (f Folder) writeGeneratedPack(id, format string, ids map[string]bool, gener
 	if err := os.MkdirAll(markerDir, 0o777); err != nil {
 		return err
 	}
-	if _, err := git.Bare("").Run("init", "-q", "--bare", "--object-format="+format, repoDir); err != nil {
+	if _, err := git.Bare("").Run("init", "-q", "--bare", "--object-format="+f.Format(), repoDir); err != nil {
 		return err
 	}
 	g := git.Bare(repoDir).With("GIT_OBJECT_DIRECTORY=" + markerDir)
@@ -404,18 +404,18 @@ type CombineResult struct {
 }
 
 // Compact combines the store without dropping any garbage.
-func (f Folder) Compact(id, format string) error {
-	_, err := f.combine(id, format, nil, time.Time{}, false)
+func (f Folder) Compact(id string) error {
+	_, err := f.combine(id, nil, time.Time{}, false)
 	return err
 }
 
 // DropGarbage lets packs older than cutoff drop their garbage.
-func (f Folder) DropGarbage(id, format string, garbage []string, cutoff time.Time, confirm bool) (CombineResult, error) {
-	res, err := f.combine(id, format, garbage, cutoff, confirm)
+func (f Folder) DropGarbage(id string, garbage []string, cutoff time.Time, confirm bool) (CombineResult, error) {
+	res, err := f.combine(id, garbage, cutoff, confirm)
 	if err != nil {
 		return res, err
 	}
-	after, err := f.newCombiner(format, garbage, cutoff, confirm)
+	after, err := f.newCombiner(garbage, cutoff, confirm)
 	if err != nil {
 		return res, err
 	}

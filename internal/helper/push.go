@@ -229,7 +229,7 @@ func (h *helper) record(c git.Repo, format string, ev eventlog.Event, post event
 	if err := h.write(c, format, ev, post); err != nil {
 		return err
 	}
-	if err := h.f.Compact(h.self, format); err != nil {
+	if err := h.f.Compact(h.self); err != nil {
 		h.warn("push recorded, but combining packs failed: %v", err)
 	}
 	if err := folder.Repack(h.f.Repo(h.self)); err != nil {
@@ -319,7 +319,7 @@ func (h *helper) write(c git.Repo, format string, ev eventlog.Event, post eventl
 		return err
 	}
 	h.f, h.c.f = f, f
-	if err := h.f.InitCheckout(h.self, format); err != nil {
+	if err := h.f.InitCheckout(h.self); err != nil {
 		return err
 	}
 	own := h.f.Path(h.self + ".git")
