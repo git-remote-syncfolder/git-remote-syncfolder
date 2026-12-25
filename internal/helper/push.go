@@ -311,9 +311,8 @@ func firstPushHead(head string, v eventlog.View, changes map[eventlog.RefName]*e
 	return value, err == nil
 }
 
-// write stores the objects of ev, commits it on the own log and sets the own
-// checkout repo's log and plain refs to post in one transaction; if that
-// fails, the log alone, then each plain ref that can be stored.
+// write stores the objects of ev, commits it on the own log, and then sets the
+// plain refs of the own checkout repo to post, each that can be stored.
 func (h *helper) write(c git.Repo, format string, ev eventlog.Event, post eventlog.View) error {
 	f, err := folder.Create(h.root, format)
 	if err != nil {
@@ -356,25 +355,20 @@ func (h *helper) write(c git.Repo, format string, ev eventlog.Event, post eventl
 	if ev.ID, err = g.Pipe(eventlog.Format(ev.Changes), args...); err != nil {
 		return err
 	}
+	// The log counts; the plain refs are only a recovery snapshot.
+	old := cmp.Or(ownTip, strings.Repeat("0", len(ev.ID)))
+	if _, err := g.Run("update-ref", "refs/syncfolder/log", ev.ID, old); err != nil {
+		return err
+	}
+	h.c.pushed = ev.ID
 	want := post.Values()
 	for name := range post.Conflicts {
 		delete(want, name)
 	}
-	logRef := "refs/syncfolder/log"
-	old := cmp.Or(ownTip, strings.Repeat("0", len(ev.ID)))
-	_, stored, err := syncRefs(g, want, "update "+logRef+" "+ev.ID+" "+old)
+	_, stored, err := storeRefs(g, want, h.stderr)
 	if err != nil {
-		// The event log is mandatory; plain refs are only a recovery snapshot.
-		if cur, _ := g.Run("for-each-ref", "--format=%(objectname)", logRef); cur != ev.ID {
-			if _, err := g.Run("update-ref", logRef, ev.ID, old); err != nil {
-				return err
-			}
-		}
-		if _, stored, err = syncRefsEach(g, want, h.stderr); err != nil {
-			return err
-		}
+		return err
 	}
-	h.c.pushed = ev.ID
 	if _, _, err := setHead(g, post, stored); err != nil {
 		h.warn("push recorded, but setting HEAD in the checkout's snapshot failed: %v", err)
 	}

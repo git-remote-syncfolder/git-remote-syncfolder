@@ -564,12 +564,9 @@ func (c *cache) writeView(v eventlog.View) error {
 	}
 	want := v.Values()
 	g := c.withMerges()
-	created, stored, err := syncRefs(g, want)
+	created, stored, err := storeRefs(g, want, c.stderr)
 	if err != nil {
-		created, stored, err = syncRefsEach(g, want, c.stderr)
-		if err != nil {
-			return err
-		}
+		return err
 	}
 	if !v.IsMerged() && !leftover(stored, want) {
 		if err := os.RemoveAll(c.merges()); err != nil {
@@ -761,6 +758,15 @@ func negated(ids []string) string {
 	return b.String()
 }
 
+// storeRefs applies want at once, or, if that fails, one ref at a time.
+func storeRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, stderr io.Writer) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
+	created, stored, err := syncRefs(g, want)
+	if err != nil {
+		return syncRefsEach(g, want, stderr)
+	}
+	return created, stored, nil
+}
+
 // syncRefsEach applies want one ref at a time, skipping refs that cannot be
 // stored, so one bad name cannot block the rest. Like syncRefs, it returns the
 // refs it created and the object values now stored.
@@ -839,10 +845,9 @@ func refs(g git.Repo) (map[eventlog.RefName]eventlog.Value, error) {
 	return m, nil
 }
 
-// syncRefs makes a repo's refs equal want (HEAD is never deleted), running
-// extra update-ref commands in the same transaction; it returns the refs it
-// created and the object values now stored, as refs would read them.
-func syncRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, extra ...string) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
+// syncRefs makes a repo's refs equal want (HEAD is never deleted); it returns
+// the refs it created and the object values now stored, as refs would read them.
+func syncRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
 	cur, err := refs(g)
 	if err != nil {
 		return nil, nil, err
@@ -875,9 +880,8 @@ func syncRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, extra ...str
 			return nil, nil, err
 		}
 	}
-	cmds := append(extra, updates...)
-	if len(cmds) > 0 {
-		if _, err := g.Pipe(strings.Join(cmds, "\n")+"\n", "update-ref", "--stdin"); err != nil {
+	if len(updates) > 0 {
+		if _, err := g.Pipe(strings.Join(updates, "\n")+"\n", "update-ref", "--stdin"); err != nil {
 			return nil, nil, err
 		}
 	}
