@@ -557,7 +557,7 @@ func TestCacheResetsWhenCheckoutLogIsGone(t *testing.T) {
 				t.Fatal(err)
 			}
 			if recreate {
-				if err := f.InitCheckout(a.id(), format); err != nil {
+				if err := data.InitCheckout(a.id(), format); err != nil {
 					t.Fatal(err)
 				}
 			}
