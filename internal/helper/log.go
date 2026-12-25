@@ -35,9 +35,12 @@ func Log(args []string) error {
 	return cmd.Run()
 }
 
-// cachedRemote is a syncfolder remote of the checkout and its cache; base is
-// the directory its relative URL resolves against.
-type cachedRemote struct{ name, url, id, cache, base string }
+// cachedRemote is a syncfolder remote of the checkout repo and its cache; base
+// is the directory its relative URL resolves against.
+type cachedRemote struct {
+	repo                       git.Repo
+	name, url, id, cache, base string
+}
 
 // findRemote finds the checkout and picks the remote: a first argument
 // without a leading "-" names it, else the checkout's only syncfolder remote.
@@ -47,7 +50,7 @@ func findRemote(args []string) (cachedRemote, []string, error) {
 	if err != nil {
 		return cachedRemote{}, nil, err
 	}
-	r := cachedRemote{base: base}
+	r := cachedRemote{repo: repo, base: base}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		r.name, args = args[0], args[1:]
 	} else if r.name, err = onlySyncfolderRemote(repo); err != nil {

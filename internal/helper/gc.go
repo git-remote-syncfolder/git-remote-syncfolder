@@ -39,11 +39,7 @@ func GC(args []string) error {
 	if err != nil {
 		return err
 	}
-	repo, _, err := findCheckout()
-	if err != nil {
-		return err
-	}
-	cutoff, err := expireTime(repo, expire)
+	cutoff, err := expireTime(r.repo, expire)
 	if err != nil {
 		return err
 	}
@@ -51,7 +47,7 @@ func GC(args []string) error {
 	if err != nil {
 		return err
 	}
-	h, err := newHelper(repo, nil, r.name, path)
+	h, err := newHelper(r.repo, nil, r.name, path)
 	if err != nil {
 		return err
 	}
