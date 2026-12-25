@@ -428,35 +428,6 @@ func TestViewClashingConflictRefDropped(t *testing.T) {
 	}
 }
 
-func TestViewIgnoresObjectHEAD(t *testing.T) {
-	v := Combine([]Event{ev(t, "e1", "A", 1, "HEAD updated to c1\n")}, graph)
-	if _, ok := v.Values()[Head]; ok {
-		t.Fatalf("Values kept an object HEAD: %v", v.Values())
-	}
-	if len(v.Ignored) != 1 || v.Ignored[0].Ref != Head || v.Ignored[0].Reason != "HEAD holds an object, not a branch" {
-		t.Fatalf("ignored = %v, want the object HEAD", v.Ignored)
-	}
-	v = Combine([]Event{
-		ev(t, "e0", "A", 1, "refs/heads/main updated to c1\n"),
-		ev(t, "e2", "A", 2, "HEAD updated to refs/heads/main\n"),
-	}, graph)
-	if got := nameOf(v.Values()[Head]); got != "refs/heads/main" {
-		t.Fatalf("Values HEAD = %q, want the symref", got)
-	}
-	// An object HEAD is absent, so a symref still shows.
-	v = Combine([]Event{
-		ev(t, "e0", "A", 1, "refs/heads/main updated to c1\n"),
-		ev(t, "e1", "A", 3, "HEAD updated to c1\n"),
-		ev(t, "e2", "B", 2, "HEAD updated to refs/heads/main\n"),
-	}, graph)
-	if got := nameOf(v.Values()[Head]); got != "refs/heads/main" {
-		t.Fatalf("Values HEAD = %q, want the symref past the object", got)
-	}
-	if len(v.Ignored) != 0 {
-		t.Fatalf("ignored = %v, want none while HEAD is shown", v.Ignored)
-	}
-}
-
 func TestPushTargetsIncludeClashingRefs(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/feature updated to c1\n"),

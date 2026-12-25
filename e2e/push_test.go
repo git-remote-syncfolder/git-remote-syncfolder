@@ -559,33 +559,6 @@ func TestFirstPushHeadRule(t *testing.T) {
 			t.Fatalf("HEAD = %q, want ref: refs/heads/main", got)
 		}
 	})
-	t.Run("object HEAD repaired", func(t *testing.T) {
-		t.Parallel()
-		w := newWorld(t)
-		a := w.machine("a")
-		a.init(w, sha1)
-		x := w.pushCommit(a, "x")
-		w.replaceLog(a, "HEAD updated to "+x+"\nrefs/heads/main updated to "+x)
-
-		_, stderr, err := w.gitSplit(a.work, "fetch", "origin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(stderr, "HEAD holds an object, not a branch") {
-			t.Fatalf("missing warning for an object HEAD:\n%s", stderr)
-		}
-
-		y := w.pushCommit(a, "y")
-		if got := w.folderHEAD(a); got != "ref: refs/heads/main" {
-			t.Fatalf("HEAD = %q, want ref: refs/heads/main", got)
-		}
-		c := w.machine("c")
-		w.sync(a.folder, c.folder)
-		c.clone(w)
-		if got := w.revParse(c.work, "HEAD"); got != y {
-			t.Fatalf("clone HEAD = %s, want %s", got, y)
-		}
-	})
 }
 
 // TestImportIgnoresInsteadOf: the import runs without URLs, so a user's
@@ -853,24 +826,6 @@ func TestHeadFallbackClone(t *testing.T) {
 		w.sync(a.folder, b.folder)
 		return w.runSplit(w.root, "git", "clone", "syncfolder::"+b.folder, b.work)
 	}
-	t.Run("object HEAD", func(t *testing.T) {
-		t.Parallel()
-		w := newWorld(t)
-		a := w.machine("a")
-		a.init(w, sha1)
-		x := w.pushCommit(a, "x")
-		w.replaceLog(a, "HEAD updated to "+x+"\nrefs/heads/main updated to "+x)
-		_, stderr, err := clone(t, w, a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(stderr, "nonexistent ref") {
-			t.Fatalf("clone warns about a dangling HEAD:\n%s", stderr)
-		}
-		if got := w.revParse(filepath.Join(w.root, "b", "work"), "HEAD"); got != x {
-			t.Fatalf("clone HEAD = %s, want %s", got, x)
-		}
-	})
 	t.Run("deleted target", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t)

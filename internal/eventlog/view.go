@@ -62,7 +62,7 @@ type Collision struct {
 	Kept RefName
 }
 
-// Ignored is a ref value a server could not hold, with the reason it is hidden.
+// Ignored is a HEAD that is not shown, with the reason.
 type Ignored struct {
 	Ref    RefName
 	Reason string
@@ -70,8 +70,7 @@ type Ignored struct {
 }
 
 // View is the combined view of all logs: each shown ref, the conflict
-// refs by name, the conflict refs not shown, and the values a server
-// could not hold.
+// refs by name, the conflict refs not shown, and a HEAD not shown.
 type View struct {
 	Refs      map[RefName]RefView
 	Conflicts map[RefName]Conflict
@@ -236,14 +235,6 @@ type candidate struct {
 	ref            bool
 }
 
-// impossible reports why c is a value a server could not hold, or "".
-func impossible(c Change) string {
-	if _, symref := c.Value.Ref(); c.Ref.IsHEAD() && !symref {
-		return "HEAD holds an object, not a branch"
-	}
-	return ""
-}
-
 // EntryKey identifies one entry: the event and the ref it changes.
 type EntryKey struct{ Event, Ref string }
 
@@ -273,19 +264,12 @@ func Combine(events []Event, a Ancestry) View {
 
 	groups := map[string][]Entry{}
 	var order []string
-	ignored := map[RefName]string{}
 	for i := range events {
 		for _, c := range events[i].Changes {
 			if c.Value.IsDelete() {
 				continue
 			}
 			if _, ok := replaced[EntryKey{events[i].ID, c.Ref.name}]; ok {
-				continue
-			}
-			if reason := impossible(c); reason != "" {
-				if _, ok := ignored[c.Ref]; !ok {
-					ignored[c.Ref] = reason
-				}
 				continue
 			}
 			if _, ok := groups[c.Ref.name]; !ok {
@@ -318,15 +302,7 @@ func Combine(events []Event, a Ancestry) View {
 			}
 		}
 	}
-	v := settle(candidates)
-	for ref, reason := range ignored {
-		if len(v.Ref(ref).Live()) > 0 {
-			continue
-		}
-		v.Ignored = append(v.Ignored, Ignored{Ref: ref, Reason: reason})
-	}
-	slices.SortFunc(v.Ignored, func(x, y Ignored) int { return strings.Compare(x.Ref.name, y.Ref.name) })
-	return v
+	return settle(candidates)
 }
 
 // settle shows each name unless it clashes with one shown before; a ref that
