@@ -387,29 +387,23 @@ func (c *cache) combine(logs map[string][]eventlog.Event) eventlog.View {
 // object the folder has not delivered yet.
 func (c *cache) missing(v eventlog.View) (map[eventlog.RefName]string, error) {
 	targets := v.PushTargets()
-	var in strings.Builder
+	var ids []string
 	for _, value := range targets {
 		if oid, ok := value.OID(); ok {
-			in.WriteString(oid.String() + "\n")
+			ids = append(ids, oid.String())
 		}
 	}
-	if in.Len() == 0 {
-		return nil, nil
-	}
-	out, err := c.Pipe(in.String(), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	gone, err := absent(c.Repo, ids)
 	if err != nil {
 		return nil, err
 	}
-	absent := map[string]bool{}
-	for line := range strings.Lines(out) {
-		if id, kind, _ := strings.Cut(strings.TrimSpace(line), " "); kind == "missing" {
-			absent[id] = true
-		}
-	}
+	slices.Sort(gone)
 	lines := map[eventlog.RefName]string{}
 	for ref, value := range targets {
-		if oid, ok := value.OID(); ok && absent[oid.String()] {
-			lines[ref] = missingLine(ref, oid.String())
+		if oid, ok := value.OID(); ok {
+			if _, lost := slices.BinarySearch(gone, oid.String()); lost {
+				lines[ref] = missingLine(ref, oid.String())
+			}
 		}
 	}
 	return lines, nil

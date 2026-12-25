@@ -323,25 +323,28 @@ func RemoveLocks(dir string) error {
 // staging the files in dir; g must reach all objects. An empty pack, as a
 // delete push has, is dropped.
 func (f Folder) WritePack(g git.Repo, dir, revs string) error {
-	return f.writePack(g, dir, revs, "--revs")
+	_, err := f.writePack(g, dir, revs, "--revs")
+	return err
 }
 
 // WriteObjects packs the listed object IDs, one per line, like WritePack.
 func (f Folder) WriteObjects(g git.Repo, dir, ids string) error {
-	return f.writePack(g, dir, ids)
+	_, err := f.writePack(g, dir, ids)
+	return err
 }
 
-// writePack runs pack-objects with input and extra options, then stores the pack.
-func (f Folder) writePack(g git.Repo, dir, input string, options ...string) error {
+// writePack runs pack-objects with input and extra options, then stores the
+// pack; it returns the pack's hash.
+func (f Folder) writePack(g git.Repo, dir, input string, options ...string) (string, error) {
 	if err := os.MkdirAll(dir, 0o777); err != nil {
-		return err
+		return "", err
 	}
 	args := append([]string{"-c", noReverseIndex, "pack-objects", "-q"}, options...)
 	hash, err := g.Pipe(input, append(args, filepath.Join(dir, "pack"))...)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return f.storePack(dir, hash)
+	return hash, f.storePack(dir, hash)
 }
 
 // storePack moves a staged pack into the store, the index last. An existing

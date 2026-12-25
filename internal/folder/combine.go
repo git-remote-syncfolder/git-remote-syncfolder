@@ -331,21 +331,13 @@ func (c *combiner) readyAt(p pack) (time.Time, bool) {
 // writeMergePack merges all objects of inputs, staged like a push, and dates it
 // at at.
 func (f Folder) writeMergePack(id string, inputs []pack, at time.Time) error {
-	stage := filepath.Join(f.Path(id+".git"), "syncfolder")
-	if err := os.MkdirAll(stage, 0o777); err != nil {
-		return err
-	}
 	var in strings.Builder
 	for _, p := range inputs {
 		in.WriteString(p.name + "\n")
 	}
 	g := f.Repo(id).With("GIT_OBJECT_DIRECTORY=" + f.Path("objects"))
-	hash, err := g.Pipe(in.String(), "-c", noReverseIndex,
-		"pack-objects", "--stdin-packs", "-q", filepath.Join(stage, "pack"))
+	hash, err := f.writePack(g, f.Path(id+".git", "syncfolder"), in.String(), "--stdin-packs")
 	if err != nil {
-		return err
-	}
-	if err := f.storePack(stage, hash); err != nil {
 		return err
 	}
 	f.setPackTime(hash, at)
@@ -381,18 +373,10 @@ func (f Folder) writeGeneratedPack(id, format string, ids map[string]bool, gener
 		sorted = append(sorted, id)
 	}
 	slices.Sort(sorted)
-	stage := filepath.Join(f.Path(id+".git"), "syncfolder")
-	if err := os.MkdirAll(stage, 0o777); err != nil {
-		return err
-	}
 	packRepo := git.Bare(repoDir).With("GIT_OBJECT_DIRECTORY="+f.Path("objects"),
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES="+markerDir)
-	hash, err := packRepo.Pipe(strings.Join(sorted, "\n")+"\n", "-c", noReverseIndex,
-		"pack-objects", "-q", filepath.Join(stage, "pack"))
+	hash, err := f.writePack(packRepo, f.Path(id+".git", "syncfolder"), strings.Join(sorted, "\n")+"\n")
 	if err != nil {
-		return err
-	}
-	if err := f.storePack(stage, hash); err != nil {
 		return err
 	}
 	f.setPackTime(hash, at)
