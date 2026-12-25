@@ -722,59 +722,84 @@ func negated(ids []string) string {
 	return b.String()
 }
 
-// storeRefs applies want at once, or, if that fails, one ref at a time.
-func storeRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, stderr io.Writer) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
-	created, stored, err := syncRefs(g, want)
-	if err != nil {
-		return syncRefsEach(g, want, stderr)
-	}
-	return created, stored, nil
-}
-
-// syncRefsEach applies want one ref at a time, skipping refs that cannot be
-// stored, so one bad name cannot block the rest. Like syncRefs, it returns the
-// refs it created and the object values now stored.
-func syncRefsEach(g git.Repo, want map[eventlog.RefName]eventlog.Value, stderr io.Writer) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
-	cur, err := refs(g)
+// storeRefs makes a repo's refs equal want, but never deletes HEAD: all at once
+// or, if that fails, one at a time, so one bad name cannot block the rest. It
+// returns the refs it created and the values now stored.
+func storeRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, stderr io.Writer) (created []eventlog.RefName, stored map[eventlog.RefName]eventlog.Value, err error) {
+	before, err := refs(g)
 	if err != nil {
 		return nil, nil, err
 	}
-	stored := maps.Clone(cur)
-	for ref := range cur {
-		if _, ok := want[ref]; !ok && !ref.IsHEAD() {
-			if _, err := g.Run("update-ref", "-d", ref.String()); err != nil {
-				warnTo(stderr, "cannot delete ref %q: %v", ref.String(), err)
+	apply := func(names ...eventlog.RefName) error {
+		var in strings.Builder
+		for _, ref := range names {
+			if v, ok := want[ref]; ok {
+				in.WriteString("update " + ref.String() + " " + v.String() + "\n")
 			} else {
-				delete(stored, ref)
+				in.WriteString("delete " + ref.String() + "\n")
+			}
+		}
+		_, err := g.Pipe(in.String(), "update-ref", "--stdin")
+		return err
+	}
+	// Deletes go first, as one transaction cannot replace a by a/b.
+	deletes, updates := refChanges(before, want)
+	if len(deletes) > 0 {
+		err = apply(deletes...)
+	}
+	if err == nil && len(updates) > 0 {
+		err = apply(updates...)
+	}
+	stored = want
+	if err != nil {
+		// A failed transaction may have changed some refs.
+		cur, err := refs(g)
+		if err != nil {
+			return nil, nil, err
+		}
+		deletes, updates = refChanges(cur, want)
+		for _, ref := range slices.Concat(deletes, updates) {
+			if err := apply(ref); err != nil {
+				verb := "delete"
+				if _, ok := want[ref]; ok {
+					verb = "store"
+				}
+				warnTo(stderr, "cannot %s ref %q: %v", verb, ref.String(), err)
+			}
+		}
+		if stored, err = refs(g); err != nil {
+			return nil, nil, err
+		}
+	}
+	if head := want[eventlog.Head]; head != before[eventlog.Head] {
+		if target, ok := head.Ref(); ok {
+			if _, err := g.Run("symbolic-ref", "HEAD", target.String()); err != nil {
+				warnTo(stderr, "cannot store ref %q: %v", "HEAD", err)
 			}
 		}
 	}
-	var created []eventlog.RefName
-	for ref, v := range want {
-		if cur[ref] == v {
-			continue
-		}
-		var err error
-		if v.IsObject() {
-			_, err = g.Run("update-ref", ref.String(), v.String())
-		} else if target, ok := v.Ref(); ok {
-			_, err = g.Run("symbolic-ref", ref.String(), target.String())
-		}
-		if err != nil {
-			warnTo(stderr, "cannot store ref %q: %v", ref.String(), err)
-			continue
-		}
-		// refs reports a symbolic ref as its target's object, never as want.
-		if v.IsObject() {
-			stored[ref] = v
-		} else {
-			delete(stored, ref)
-		}
-		if _, ok := cur[ref]; !ok {
+	for ref := range stored {
+		if _, ok := before[ref]; !ok {
 			created = append(created, ref)
 		}
 	}
 	return created, stored, nil
+}
+
+// refChanges returns the refs besides HEAD to delete from cur, and those to
+// update, to make it equal want.
+func refChanges(cur, want map[eventlog.RefName]eventlog.Value) (deletes, updates []eventlog.RefName) {
+	for ref := range cur {
+		if _, ok := want[ref]; !ok && !ref.IsHEAD() {
+			deletes = append(deletes, ref)
+		}
+	}
+	for ref, v := range want {
+		if v != cur[ref] && !ref.IsHEAD() {
+			updates = append(updates, ref)
+		}
+	}
+	return deletes, updates
 }
 
 // refs returns the refs under refs/ outside refs/syncfolder/, and HEAD's target.
@@ -807,59 +832,4 @@ func refs(g git.Repo) (map[eventlog.RefName]eventlog.Value, error) {
 		m[eventlog.Head] = value
 	}
 	return m, nil
-}
-
-// syncRefs makes a repo's refs equal want (HEAD is never deleted); it returns
-// the refs it created and the object values now stored, as refs would read them.
-func syncRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value) ([]eventlog.RefName, map[eventlog.RefName]eventlog.Value, error) {
-	cur, err := refs(g)
-	if err != nil {
-		return nil, nil, err
-	}
-	var deletes, updates []string
-	created, symrefs := []eventlog.RefName(nil), map[eventlog.RefName]eventlog.RefName{}
-	for ref, v := range want {
-		if _, ok := cur[ref]; !ok {
-			created = append(created, ref)
-		}
-		switch {
-		case cur[ref] == v:
-		case v.IsObject():
-			updates = append(updates, "update "+ref.String()+" "+v.String())
-		default:
-			if target, ok := v.Ref(); ok {
-				symrefs[ref] = target
-			}
-		}
-	}
-	for ref := range cur {
-		if _, ok := want[ref]; !ok && !ref.IsHEAD() {
-			deletes = append(deletes, "delete "+ref.String())
-		}
-	}
-	// A ref cannot be both deleted and recreated under the same prefix in one
-	// transaction, so delete first; everything else stays in one transaction.
-	if len(deletes) > 0 {
-		if _, err := g.Pipe(strings.Join(deletes, "\n")+"\n", "update-ref", "--stdin"); err != nil {
-			return nil, nil, err
-		}
-	}
-	if len(updates) > 0 {
-		if _, err := g.Pipe(strings.Join(updates, "\n")+"\n", "update-ref", "--stdin"); err != nil {
-			return nil, nil, err
-		}
-	}
-	for ref, target := range symrefs {
-		if _, err := g.Run("symbolic-ref", ref.String(), target.String()); err != nil {
-			return nil, nil, err
-		}
-	}
-	// refs reports a symbolic ref as its target's object, never as want.
-	stored := map[eventlog.RefName]eventlog.Value{}
-	for ref, v := range want {
-		if v.IsObject() {
-			stored[ref] = v
-		}
-	}
-	return created, stored, nil
 }
