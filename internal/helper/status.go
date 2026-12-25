@@ -61,11 +61,11 @@ func readView(dir string, stderr io.Writer) (eventlog.View, error) {
 	if c.format, err = c.Run("rev-parse", "--show-object-format"); err != nil {
 		return eventlog.View{}, err
 	}
-	logs, _, err := c.cachedLogs()
+	own, err := c.ownRefs()
 	if err != nil {
 		return eventlog.View{}, err
 	}
-	v := c.combine(logs)
+	v := eventlog.Combine(allEvents(c.parseLogs(own.logs)), git.NewAncestry(c.Repo))
 	missing, err := c.missing(v)
 	for _, line := range slices.Sorted(maps.Values(missing)) {
 		c.warn("%s", line)

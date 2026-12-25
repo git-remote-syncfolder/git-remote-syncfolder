@@ -252,7 +252,7 @@ func (c *cache) refresh() (*state, error) {
 	if err := c.dropRefs(own.tmp); err != nil {
 		return nil, err
 	}
-	logs, tips := c.parseLogs(own.logs)
+	logs := c.parseLogs(own.logs)
 	st := &state{}
 	// An alternate to missing objects only makes git upload-pack fail.
 	alternates := filepath.Join(c.dir, "objects", "info", "alternates")
@@ -272,7 +272,7 @@ func (c *cache) refresh() (*state, error) {
 		if id == c.self {
 			st.ownTip = tip
 		}
-		if err == nil && tip != "" && tip != tips[id] {
+		if err == nil && tip != "" && tip != own.logs[id] {
 			var evs []eventlog.Event
 			var got string
 			if got, evs, err = c.fetchLog(id); err == nil {
@@ -294,7 +294,7 @@ func (c *cache) refresh() (*state, error) {
 				// The cache does not know the last push, so a copy could go unnoticed later.
 				return nil, errCopied
 			}
-			if tips[id] != "" {
+			if own.logs[id] != "" {
 				st.unreadable = append(st.unreadable, id)
 			}
 			c.warn("keeping the earlier state of checkout %s: %v", eventlog.ShortID(id), err)
@@ -314,13 +314,10 @@ func (c *cache) refresh() (*state, error) {
 				return nil, err
 			}
 			logs[cand.id] = evs
-			tips[cand.id] = cand.tip
 		}
 	}
-	for _, evs := range logs {
-		st.events = append(st.events, evs...)
-	}
-	st.view = c.combine(logs)
+	st.events = allEvents(logs)
+	st.view = eventlog.Combine(st.events, git.NewAncestry(c.Repo))
 	if st.missing, err = c.missing(st.view); err != nil {
 		return nil, err
 	}
@@ -348,20 +345,8 @@ func (c *cache) dropRefs(refs []string) error {
 	return err
 }
 
-// cachedLogs reads the cache's copies of the checkouts' logs: their events by
-// checkout and their tips. It writes nothing.
-func (c *cache) cachedLogs() (map[string][]eventlog.Event, map[string]string, error) {
-	own, err := c.ownRefs()
-	if err != nil {
-		return nil, nil, err
-	}
-	logs, tips := c.parseLogs(own.logs)
-	return logs, tips, nil
-}
-
-// parseLogs parses the cached logs with the given tips by checkout ID; it
-// returns their events and a copy of the tips.
-func (c *cache) parseLogs(tips map[string]string) (map[string][]eventlog.Event, map[string]string) {
+// parseLogs parses the cached logs with the given tips by checkout ID.
+func (c *cache) parseLogs(tips map[string]string) map[string][]eventlog.Event {
 	logs := map[string][]eventlog.Event{}
 	for id, tip := range tips {
 		var err error
@@ -369,18 +354,12 @@ func (c *cache) parseLogs(tips map[string]string) (map[string][]eventlog.Event, 
 			c.warn("ignoring checkout %s with an unreadable log: %v", eventlog.ShortID(id), err)
 		}
 	}
-	copied := map[string]string{}
-	maps.Copy(copied, tips)
-	return logs, copied
+	return logs
 }
 
-// combine computes the view of the logs.
-func (c *cache) combine(logs map[string][]eventlog.Event) eventlog.View {
-	var events []eventlog.Event
-	for _, evs := range logs {
-		events = append(events, evs...)
-	}
-	return eventlog.Combine(events, git.NewAncestry(c.Repo))
+// allEvents returns the events of all logs, in no particular order.
+func allEvents(logs map[string][]eventlog.Event) []eventlog.Event {
+	return slices.Concat(slices.Collect(maps.Values(logs))...)
 }
 
 // missing returns, by ref, a line for each push target of the view whose
@@ -445,11 +424,7 @@ func (c *cache) fetchLog(id string) (tip string, evs []eventlog.Event, err error
 func (c *cache) acceptAll(logs map[string][]eventlog.Event, candidates []logCandidate) (map[string][]eventlog.Event, error) {
 	// Only values not accepted before need their objects; the repair handles
 	// accepted ones that went missing.
-	var known []eventlog.Event
-	for _, evs := range logs {
-		known = append(known, evs...)
-	}
-	old := kept(known)
+	old := kept(allEvents(logs))
 	have, err := present(c.Repo, old)
 	if err != nil {
 		return nil, err
@@ -459,14 +434,9 @@ func (c *cache) acceptAll(logs map[string][]eventlog.Event, candidates []logCand
 		tried[cand.id] = cand.evs
 	}
 	for len(tried) > 0 {
-		effective := make(map[string][]eventlog.Event, len(logs)+len(tried))
-		maps.Copy(effective, logs)
+		effective := maps.Clone(logs)
 		maps.Copy(effective, tried)
-		var events []eventlog.Event
-		for _, evs := range effective {
-			events = append(events, evs...)
-		}
-		replaced := eventlog.Replaced(events)
+		replaced := eventlog.Replaced(allEvents(effective))
 		var dropped []string
 		for id, evs := range tried {
 			fresh := slices.DeleteFunc(unreplaced(evs, replaced), func(id string) bool {
