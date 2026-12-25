@@ -31,10 +31,10 @@ with your Git server or hosting service, there is no need to switch.
 In a synced folder, an ordinary bare repository usually works, but the following problems can
 occur:
 
-- **Silent loss of a push:** machines A and B both push to `main` successfully. Before
-  sync, `git gc` in A's copy of the bare repository moves `main` into `packed-refs`.
-  After sync, Git prefers B's `refs/heads/main`. A fresh clone misses A's change, with
-  no conflict copy to warn you. A later `git gc` can delete the unreachable commit.
+- **Silent loss of a push:** machine A pushes to `main`. This can trigger Git's automatic
+  cleanup in A's copy of the bare repository, which may move `main` into `packed-refs`.
+  Before syncing, B pushes to `main` too. After sync, Git prefers B's `refs/heads/main`.
+  Fetches and clones miss A's change, with no conflict copy to warn you.
 - **Conflicting branch files:** if both machines update the same file, the sync tool may
   rename one copy in a way that hides it from Git.
 - **Half-synced files:** a branch can point to commits that have not arrived yet, and Git fails
@@ -121,26 +121,26 @@ packs.
 ### Configuration
 
 Settings are ordinary [Git configuration](https://git-scm.com/docs/git-config). Each checkout has its
-own; add `--global` to set one for all your checkouts on this machine:
+own; add `--global` to set one for all your checkouts on this machine. For example:
 
     git config syncfolder.automerge true
 
-| Setting | Default | Effect |
+| Setting | Possible values | Default |
 | --- | --- | --- |
-| `syncfolder.automerge` | `false` | Show diverged branches merged if they merge without conflicts. |
+| `syncfolder.automerge` | `true`, `false` | `false` |
 
 #### `syncfolder.automerge`
 
-If set, `git fetch` and `git pull` show [diverged pushes](#conflicting-pushes) to a
-branch as one merge, for example for tools that store their data in Git. Fetching stores nothing in the
-folder: the merge is published once someone pushes on top of it. Pushes that conflict stay conflict
-refs, as do tags and pushes based on commits that a force push or a deletion dropped.
+If `true`, the remote shows [diverged pushes](#conflicting-pushes) to a branch as one merge, for
+example for tools that store their data in Git. Fetching stores nothing in the folder: the merge is
+published once someone pushes on top of it. Pushes that do not merge cleanly stay conflict refs, as
+do tags and pushes based on commits that a force push or a deletion dropped.
 
 - **Use `git pull --rebase`** (or set `pull.rebase`): if another push arrives that was made before its
   author saw the others, the branch can move to a new merge that is not a fast-forward.
-- **A clean merge can still be wrong:** Git merges text line by line and knows nothing about its
-  meaning. `.gitattributes` applies, so `*.json -merge` keeps concurrent changes to a JSON file apart.
-  Custom merge drivers are not run; Git merges such files as text.
+- **Control merging with `.gitattributes`:** for example, `*.json -merge` keeps concurrent changes to
+  a JSON file apart. The newer push's version of `.gitattributes` applies. Custom merge drivers are
+  not run; Git merges such files as text.
 
 ## Requirements
 
