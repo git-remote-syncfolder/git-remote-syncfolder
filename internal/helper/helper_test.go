@@ -1915,6 +1915,52 @@ func TestSetHeadSkipsConflictRefs(t *testing.T) {
 	}
 }
 
+// TestHeadKeepsTargetWithoutStoredBranch: if the branch HEAD should point to
+// cannot be stored and there is no other, the cache's HEAD stays as it is.
+func TestHeadKeepsTargetWithoutStoredBranch(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	if _, err := folder.Create(f, "sha1"); err != nil {
+		t.Fatal(err)
+	}
+	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
+	h := b.session()
+	defer h.close()
+	if err := h.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	head := func() string {
+		out, err := h.c.Run("symbolic-ref", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := head()
+	lock := filepath.Join(h.c.dir, "refs", "heads", "trunk.lock")
+	if err := os.WriteFile(lock, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	a.commit("x")
+	a.mustPush(pushSpec{"refs/heads/main", "refs/heads/trunk"})
+	if err := h.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := head(); got != before {
+		t.Fatalf("HEAD = %s with trunk not stored, want %s as before", got, before)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := head(); got != "refs/heads/trunk" {
+		t.Fatalf("HEAD = %s with trunk stored", got)
+	}
+}
+
 // TestClashStatus: a pushed name must be shown as itself and must not hide a
 // clashing shown name, unless the push deletes that name.
 func TestClashStatus(t *testing.T) {

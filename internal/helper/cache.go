@@ -722,9 +722,9 @@ func negated(ids []string) string {
 	return b.String()
 }
 
-// storeRefs makes a repo's refs equal want, but never deletes HEAD: all at once
-// or, if that fails, one at a time, so one bad name cannot block the rest. It
-// returns the refs it created and the values now stored.
+// storeRefs makes a repo's refs equal want, all at once or, if that fails, one
+// at a time, so one bad name cannot block the rest. It leaves HEAD to setHead,
+// and returns the refs it created and the values now stored.
 func storeRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, stderr io.Writer) (created []eventlog.RefName, stored map[eventlog.RefName]eventlog.Value, err error) {
 	before, err := refs(g)
 	if err != nil {
@@ -769,13 +769,6 @@ func storeRefs(g git.Repo, want map[eventlog.RefName]eventlog.Value, stderr io.W
 		}
 		if stored, err = refs(g); err != nil {
 			return nil, nil, err
-		}
-	}
-	if head := want[eventlog.Head]; head != before[eventlog.Head] {
-		if target, ok := head.Ref(); ok {
-			if _, err := g.Run("symbolic-ref", "HEAD", target.String()); err != nil {
-				warnTo(stderr, "cannot store ref %q: %v", "HEAD", err)
-			}
 		}
 	}
 	for ref := range stored {
