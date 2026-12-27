@@ -141,7 +141,7 @@ func TestResolveFailsOnParentItCannotDownload(t *testing.T) {
 	fake := &fakeOnline{pending: map[string]bool{parent: true}, stuck: map[string]bool{parent: true}}
 	fake.install(t)
 	_, err := Resolve(root, nil)
-	if want := "cannot download 1 online-only folder (listed by the sync tool, but not on this Mac) in " + root + ", e.g. " + parent + ";"; err == nil || !strings.Contains(err.Error(), want) {
+	if want := "cannot download 1 online-only folder (listed by the sync tool, but not on this machine) in " + root + ", e.g. " + parent + ";"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Resolve = %v, want %q", err, want)
 	}
 	if slices.Contains(fake.events, "seen "+root) {
@@ -157,7 +157,7 @@ func TestResolveFailsOnDirectoryItCannotDownload(t *testing.T) {
 	fake := &fakeOnline{pending: map[string]bool{refs: true}, stuck: map[string]bool{refs: true}}
 	fake.install(t)
 	_, err := Resolve(root, nil)
-	if want := "cannot download 1 online-only folder (listed by the sync tool, but not on this Mac) in " + root + ", e.g. " + filepath.Join("v1-sha1", "x.git", "refs") + ";"; err == nil || !strings.Contains(err.Error(), want) {
+	if want := "cannot download 1 online-only folder (listed by the sync tool, but not on this machine) in " + root + ", e.g. " + filepath.Join("v1-sha1", "x.git", "refs") + ";"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Resolve = %v, want %q", err, want)
 	}
 	if slices.Contains(fake.events, "seen "+main) {
@@ -244,7 +244,7 @@ func TestResolveFailsOnFilesItCannotDownload(t *testing.T) {
 	fake := &fakeOnline{pending: map[string]bool{head: true, config: true, main: true}, stuck: map[string]bool{head: true, main: true}}
 	fake.install(t)
 	_, err := Resolve(root, nil)
-	for _, want := range []string{"cannot download 2 online-only files (listed by the sync tool, but not on this Mac) in " + root,
+	for _, want := range []string{"cannot download 2 online-only files (listed by the sync tool, but not on this machine) in " + root,
 		"e.g. " + filepath.Join("v1-sha1", "x.git", "HEAD") + ";", "try again later, or make the folder available offline"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("Resolve = %v, want %q", err, want)

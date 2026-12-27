@@ -15,7 +15,7 @@ func TestHelpMatchesReadme(t *testing.T) {
 	}
 	n := 0
 	for line := range strings.Lines(string(readme)) {
-		if cmd, ok := strings.CutPrefix(strings.TrimRight(line, "\n"), "    git-remote-syncfolder "); ok {
+		if cmd, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "    git-remote-syncfolder "); ok {
 			n++
 			cmd = "git-remote-syncfolder " + strings.NewReplacer("{", "<", "}", ">").Replace(cmd)
 			if !strings.Contains(help, cmd) {

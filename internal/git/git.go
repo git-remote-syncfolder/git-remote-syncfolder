@@ -36,7 +36,8 @@ func Bare(dir string) Repo {
 	return Repo{dir, append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit",
-		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null")}
+		// Git for Windows would look for hooks in C:\dev\null, which any user may create.
+		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1="+os.DevNull)}
 }
 
 // LocalEnvVars lists the variables that tie Git to a repo, as Git itself reports them.

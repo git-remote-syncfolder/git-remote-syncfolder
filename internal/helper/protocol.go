@@ -165,9 +165,10 @@ func newHelper(work git.Repo, stderr io.Writer, remote, url string) (*helper, er
 }
 
 // folderPath expands a leading ~ and makes a syncfolder:: URL's path absolute,
-// resolving a relative one against base, or the cwd if base is "".
+// resolving a relative one against base, or the cwd if base is "". It refuses
+// Windows paths without a drive, or relative to a drive's current directory.
 func folderPath(base, url string) (string, error) {
-	if rest, ok := strings.CutPrefix(url, "~"); ok && (rest == "" || rest[0] == '/') {
+	if rest, ok := strings.CutPrefix(url, "~"); ok && (rest == "" || os.IsPathSeparator(rest[0])) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
@@ -175,6 +176,9 @@ func folderPath(base, url string) (string, error) {
 		url = home + rest
 	}
 	if !filepath.IsAbs(url) {
+		if filepath.VolumeName(url) != "" || url != "" && os.IsPathSeparator(url[0]) {
+			return "", fmt.Errorf("%s is not a full path; start it with ~/ or a drive, such as C:/", url)
+		}
 		url = filepath.Join(base, url)
 	}
 	return filepath.Abs(url)
@@ -203,7 +207,7 @@ func (h *helper) refresh() (err error) {
 			if h.temp, err = os.MkdirTemp("", "git-remote-syncfolder-"); err != nil {
 				return err
 			}
-			dir = h.temp
+			dir = filepath.Join(h.temp, "cache")
 		}
 		if h.c, err = openCache(dir, h.f, h.self, h.format()); err != nil {
 			return err

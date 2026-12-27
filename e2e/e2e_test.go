@@ -102,8 +102,7 @@ func TestMain(m *testing.M) {
 	}
 	defer os.RemoveAll(dir)
 
-	bin := filepath.Join(dir, "git-remote-syncfolder")
-	build := exec.Command("go", "build", "-o", bin, ".")
+	build := exec.Command("go", "build", "-o", dir, ".")
 	build.Dir = ".."
 	out, err := build.CombinedOutput()
 	if err != nil {
@@ -124,7 +123,7 @@ func baseEnv(root string) []string {
 			key = kv[:i]
 		}
 		switch key {
-		case "HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_DIR",
+		case "HOME", "USERPROFILE", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_DIR",
 			"GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX",
 			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 			"GIT_CEILING_DIRECTORIES", "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE",
@@ -136,6 +135,7 @@ func baseEnv(root string) []string {
 	}
 	return append(env,
 		"HOME="+root,
+		"USERPROFILE="+root, // HOME on Windows
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+filepath.Join(root, "gitconfig"),
 		"GIT_TERMINAL_PROMPT=0",
@@ -327,7 +327,7 @@ func syncTree(t *testing.T, src, dst string, filter func(string) bool, mutate fu
 		if err != nil {
 			return err
 		}
-		if filter != nil && !filter(rel) {
+		if filter != nil && !filter(filepath.ToSlash(rel)) {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -339,7 +339,7 @@ func syncTree(t *testing.T, src, dst string, filter func(string) bool, mutate fu
 			return nil
 		}
 		if mutate != nil {
-			data = mutate(rel, data)
+			data = mutate(filepath.ToSlash(rel), data)
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
@@ -624,7 +624,7 @@ func TestPushFromSubdirectoryNamesCheckout(t *testing.T) {
 	id := w.id(a)
 	repo := dataPath(t, a.folder, id+".git")
 	got := strings.TrimSpace(w.git("", "--git-dir="+repo, "log", "-1", "--format=%an", "refs/syncfolder/log"))
-	if want := host + ":" + top; got != want {
+	if want := host + ":" + filepath.ToSlash(top); got != want {
 		t.Fatalf("event author name = %q, want %q", got, want)
 	}
 }
@@ -792,7 +792,7 @@ func testConflictMessage(t *testing.T, w *world, format objFormat) {
 		t.Fatal(err)
 	}
 	for _, out := range []string{stderrWinner, stderrLoser} {
-		if !strings.Contains(out, realLoserWork) {
+		if !strings.Contains(out, filepath.ToSlash(realLoserWork)) {
 			t.Errorf("stderr missing the loser's checkout path %q:\n%s", realLoserWork, out)
 		}
 	}
@@ -2020,7 +2020,7 @@ func TestPeerHooksDoNotRun(t *testing.T) {
 	marker := filepath.Join(w.root, "peer-hook-ran")
 	id := w.id(a)
 	hook := dataPath(t, a.folder, id+".git", "hooks", "reference-transaction")
-	w.write(hook, "#!/bin/sh\ntouch "+marker+"\nexit 1\n")
+	w.write(hook, "#!/bin/sh\ntouch "+filepath.ToSlash(marker)+"\nexit 1\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2301,7 +2301,7 @@ func snapshot(t *testing.T, dir string) string {
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
+		info, err := os.Lstat(path) // d.Info can be outdated on Windows
 		if err != nil {
 			return err
 		}
@@ -2538,7 +2538,7 @@ func TestUserHooksDoNotReachInternalRepos(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintf(f, "[core]\n\thooksPath = %s\n", hooks)
+	fmt.Fprintf(f, "[core]\n\thooksPath = %s\n", filepath.ToSlash(hooks))
 	f.Close()
 
 	a, b := w.machine("a"), w.machine("b")

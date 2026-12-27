@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -475,7 +476,7 @@ func TestPushPacksSnapshotRefs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			names = append(names, rel)
+			names = append(names, filepath.ToSlash(rel))
 		}
 		slices.Sort(names)
 		return names
@@ -877,8 +878,8 @@ func (f writerFunc) Write(p []byte) (int, error) { f(); return len(p), nil }
 // TestLogReplacedDuringPush: a push fails if the log of a copy, which contains
 // all pushes but this one, replaces the own log before the push is done.
 func TestLogReplacedDuringPush(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("permission checks do not apply to root")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("permission checks do not apply to root, nor to directories on Windows")
 	}
 	t.Parallel()
 	root := isolate(t)
@@ -1113,7 +1114,7 @@ func TestEventNameRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := host + ":" + dir
+	want := host + ":" + filepath.ToSlash(dir)
 	t.Setenv("GIT_WORK_TREE", a.dir)
 	a.mustPush(branch("main"))
 	id := a.id()
@@ -2151,5 +2152,21 @@ func TestImportAlternatesMergesInherited(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("alternates = %v, want %v", got, want)
+	}
+}
+
+// TestImportObjectsOfManyRefs: Windows limits a command line to 32,767
+// characters, about 780 object IDs.
+func TestImportObjectsOfManyRefs(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	a := newCheckout(t, filepath.Join(root, "a"), filepath.Join(root, "folder"))
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	h := a.session()
+	defer h.close()
+	listForPush(t, h)
+	if err := h.importObjects(slices.Repeat([]string{x}, 1000)); err != nil {
+		t.Fatal(err)
 	}
 }

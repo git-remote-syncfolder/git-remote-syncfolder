@@ -18,3 +18,20 @@ test:
     - nix develop .# --no-update-lock-file -c go vet ./...
     # The check builds the package and runs go test ./..., e2e included, with the pinned Git.
     - nix flake check --no-update-lock-file --print-build-logs
+
+test-windows:
+  # Takes over half an hour; run it for changes that may matter on Windows, and before a release.
+  when: manual
+  tags: [saas-windows-medium-amd64]
+  interruptible: true
+  timeout: 1h
+  variables:
+    # The oldest Go that go.mod allows, instead of the runner's.
+    GOTOOLCHAIN: go1.24.0
+  script:
+    # Git starts up to twice as fast without the virus scanner.
+    - Set-MpPreference -DisableRealtimeMonitoring $true
+    - git version
+    - go version
+    - go vet ./...
+    - go test -timeout 50m ./...

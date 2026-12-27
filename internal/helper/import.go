@@ -32,13 +32,11 @@ func (h *helper) importObjects(oids []string) error {
 	base := h.work.With("GIT_ALTERNATE_OBJECT_DIRECTORIES="+strings.Join(dirs, string(os.PathListSeparator)),
 		"GIT_NO_LAZY_FETCH=1")
 
-	args := append([]string{"rev-list", "--objects", "--no-object-names"}, oids...)
-	args = append(args, "--not", "--all")
 	var revs, stderr bytes.Buffer
-	cmd := base.Command(args...)
-	cmd.Stdout, cmd.Stderr = &revs, &stderr
+	cmd := base.Command("rev-list", "--objects", "--no-object-names", "--stdin", "--not", "--all")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(asLines(oids)), &revs, &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git %s: %s", args[0], cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
+		return fmt.Errorf("git rev-list: %s", cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
 	}
 	if revs.Len() == 0 {
 		return nil

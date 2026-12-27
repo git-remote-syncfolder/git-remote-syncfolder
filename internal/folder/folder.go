@@ -131,8 +131,8 @@ func cannotDownload(root string, stuck []string) error {
 	if err != nil || example == "." || !filepath.IsLocal(example) {
 		example = stuck[0]
 	}
-	return fmt.Errorf("cannot download %d online-only %s (listed by the sync tool, but not on this Mac) in %s, e.g. %s; "+
-		"this Mac may be offline, or another machine may not have finished uploading; "+
+	return fmt.Errorf("cannot download %d online-only %s (listed by the sync tool, but not on this machine) in %s, e.g. %s; "+
+		"this machine may be offline, or another machine may not have finished uploading; "+
 		"try again later, or make the folder available offline", len(stuck), noun, root, example)
 }
 
@@ -140,12 +140,13 @@ func cannotDownload(root string, stuck []string) error {
 // missing.
 func find(root string) (Folder, error) {
 	entries, err := os.ReadDir(root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
 	if err != nil {
+		// Windows reports a file as not existing here.
 		if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
 			return "", fmt.Errorf("%s exists but is not a git-remote-syncfolder folder; choose a new path", root)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
 		}
 		return "", err
 	}
@@ -313,7 +314,7 @@ func RemoveLocks(dir string) error {
 	packedNew := filepath.Join(dir, "packed-refs.new")
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && (strings.HasSuffix(path, ".lock") || path == packedNew) {
-			err = os.Remove(path)
+			err = remove(path)
 		}
 		return err
 	})
@@ -378,7 +379,7 @@ func (f Folder) storePack(dir, hash string) error {
 			drop = err == nil
 		}
 		if drop {
-			if err := os.Remove(src); err != nil {
+			if err := remove(src); err != nil {
 				return err
 			}
 			continue
@@ -389,7 +390,7 @@ func (f Folder) storePack(dir, hash string) error {
 			now := time.Now()
 			_ = os.Chtimes(src, now, now)
 		}
-		if err := os.Rename(src, dst); err != nil {
+		if err := rename(src, dst); err != nil {
 			return err
 		}
 	}

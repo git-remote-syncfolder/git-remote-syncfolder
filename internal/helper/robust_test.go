@@ -3,6 +3,7 @@ package helper
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -243,8 +244,8 @@ func TestRobustStaleTmpRefCleanedUp(t *testing.T) {
 // refresh may have noticed that the checkout was copied.
 func TestFailedRepairStopsPush(t *testing.T) {
 	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("permission checks do not apply to root")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("permission checks do not apply to root, nor to directories on Windows")
 	}
 	root := isolate(t)
 	f := filepath.Join(root, "folder")

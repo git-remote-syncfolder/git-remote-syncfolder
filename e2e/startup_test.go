@@ -16,8 +16,13 @@ func TestStartupRequiresGit243(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\necho 'git version 2.42.0'\n"), 0o755); err != nil {
-		t.Fatal(err)
+	for name, script := range map[string]string{
+		"git":     "#!/bin/sh\necho 'git version 2.42.0'\n",
+		"git.bat": "@echo git version 2.42.0\r\n", // on Windows
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	env := append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 

@@ -26,6 +26,7 @@ func TestMain(m *testing.M) {
 		os.Unsetenv(name)
 	}
 	os.Setenv("HOME", dir)
+	os.Setenv("USERPROFILE", dir) // HOME on Windows
 	os.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	code := m.Run()

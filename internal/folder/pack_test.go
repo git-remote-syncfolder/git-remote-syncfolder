@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -439,8 +440,8 @@ func TestCompactVerifiesInput(t *testing.T) {
 // TestStorePackStampsEntryTime: a pack a failed store left staged enters the
 // store with a fresh time, so it cannot cover a deletion before it could upload.
 func TestStorePackStampsEntryTime(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("permission checks do not apply to root")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("permission checks do not apply to root, nor to directories on Windows")
 	}
 	fx := newPackFixture(t, "sha1")
 	commit := fx.writeCommit("a")
@@ -519,6 +520,10 @@ func TestStorePackRepairsDestination(t *testing.T) {
 			before := fx.objects()
 			dir := fx.f.Path("objects", "pack")
 			tc.damage(t, dir, names[0])
+			// As Git writes it.
+			if err := os.Chmod(filepath.Join(dir, names[0]), 0o444); err != nil {
+				t.Fatal(err)
+			}
 
 			if err := fx.f.WritePack(fx.g, fx.stage, commit); err != nil {
 				t.Fatal(err)
@@ -536,6 +541,28 @@ func TestStorePackRepairsDestination(t *testing.T) {
 				t.Fatal("repaired pack is not content-verified")
 			}
 		})
+	}
+}
+
+// TestStorePackWaitsForReaders: a sync tool or virus scanner that has a new
+// pack open for a moment, which blocks moving it on Windows, does not fail the
+// push.
+func TestStorePackWaitsForReaders(t *testing.T) {
+	fx := newPackFixture(t, "sha1")
+	if err := os.MkdirAll(fx.stage, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := fx.g.Pipe(fx.writeCommit("a"), "pack-objects", "-q", "--revs", filepath.Join(fx.stage, "pack"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(filepath.Join(fx.stage, "pack-"+hash+".pack"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(500*time.Millisecond, func() { reader.Close() })
+	if err := fx.f.storePack(fx.stage, hash); err != nil {
+		t.Fatal(err)
 	}
 }
 

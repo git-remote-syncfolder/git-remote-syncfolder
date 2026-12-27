@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -96,7 +95,7 @@ func TestRobustUploadPackHoldsCacheLock(t *testing.T) {
 	w.pushCommit(a, "x")
 	cache := filepath.Join(a.work, ".git", "syncfolder", w.id(a))
 
-	cmd := exec.Command("git-remote-syncfolder", "origin", "syncfolder::"+a.folder)
+	cmd := exec.Command("git-remote-syncfolder", "origin", a.folder)
 	cmd.Dir = a.work
 	cmd.Env = append(w.env, "GIT_DIR="+filepath.Join(a.work, ".git"))
 	stdin, err := cmd.StdinPipe()
@@ -136,13 +135,7 @@ func TestRobustUploadPackHoldsCacheLock(t *testing.T) {
 		t.Fatalf("starting upload-pack: %q, %v\n%s", line, err, stderr.String())
 	}
 
-	dir, err := os.Open(cache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dir.Close()
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-		syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
+	if !cacheLocked(t, cache) {
 		t.Fatal("cache is not locked while upload-pack runs")
 	}
 }

@@ -144,8 +144,8 @@ do tags and pushes based on commits that a force push or a deletion dropped.
 
 ## Requirements
 
-- macOS or Linux. Windows is not supported; use WSL there.
-- Git 2.43 or newer.
+- macOS, Linux or Windows.
+- Git 2.43 or newer; on Windows, [Git for Windows](https://gitforwindows.org/).
 
 ## Differences from a regular Git remote
 
@@ -175,11 +175,10 @@ Refs whose name has a `sync-conflict` part (case-insensitive) can only be delete
 ### Online-only files (placeholders)
 
 Keep the folder available offline if the sync tool can make files or folders online-only (listed by
-the sync tool, but downloaded only when read). Otherwise, on macOS, each command first downloads them
-and says so. If the sync tool cannot download them, as offline, the command waits until you press
-Ctrl-C (Dropbox) or stops with a message (iCloud Drive). In Dropbox's older macOS mode, where
-`~/Dropbox` is not in `~/Library/CloudStorage`, online-only files look empty and count as not synced
-yet.
+the sync tool, but downloaded only when read). Otherwise, on macOS and Windows, each command first
+downloads them and says so. If the sync tool cannot download them, as offline, the command stops with
+a message, or hangs until you press Ctrl-C, depending on the sync tool. Some sync tools do not mark
+online-only files; these look empty and count as not synced yet.
 
 ### One-day wait before deleting redundant packs
 

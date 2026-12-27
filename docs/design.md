@@ -346,7 +346,7 @@ changes file times.
      copy,
    - only a `README.txt`: the sync may be incomplete,
    - an empty folder or a folder with other files: it is not a remote.
-4. On macOS, download the online-only files and folders in the version folder.
+4. On macOS, download the online-only files and folders in the version folder; on Windows, the files.
 
 The helper says once that it waits for downloads. It stops if a file stays online-only. Some sync
 tools do not mark such files; they look empty. The helper treats them as not synced yet.

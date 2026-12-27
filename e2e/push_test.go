@@ -9,6 +9,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -928,6 +929,9 @@ func TestTreeFilterClonePush(t *testing.T) {
 // records nothing.
 func TestImportIndexPackFailure(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("permission checks do not apply to directories on Windows")
+	}
 	w, _, b, _, _ := setupBehind(t)
 	packDir := filepath.Join(b.work, ".git", "objects", "pack")
 	if err := os.MkdirAll(packDir, 0o755); err != nil {
@@ -1374,9 +1378,9 @@ func TestPushRestoresCommitBelowValues(t *testing.T) {
 	// Replace the store's packs with one that lacks only y1.
 	old := storePacks(t, b.folder)
 	w.git(b.work, "rev-parse", "--verify", y1) // B has y1 to restore it.
-	script := fmt.Sprintf("git rev-list --objects --no-object-names %s | grep -v %s | git pack-objects -q %s",
-		y2, y1, filepath.Join(dataDir(w.t, b.folder), "objects", "pack", "pack"))
-	if out, err := w.run(b.work, "sh", "-c", script); err != nil {
+	script := fmt.Sprintf("git rev-list --objects --no-object-names %s | grep -v %s | git pack-objects -q '%s'",
+		y2, y1, filepath.ToSlash(filepath.Join(dataDir(w.t, b.folder), "objects", "pack", "pack")))
+	if out, err := w.run(b.work, "git", "-c", "alias.x=!"+script, "x"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	removeStorePacks(t, b.folder, old)

@@ -18,12 +18,14 @@ Update it with `brew upgrade`.
     curl -fsSL https://gitlab.com/git-remote-syncfolder/git-remote-syncfolder/-/raw/main/install.sh | sh
 
 This builds the main branch with a temporary Go, so Go need not be installed, and puts the binary in
-`~/.local/bin`. Run it again to update.
+`~/.local/bin`.
 
 If `~/.local/bin` is not on `PATH`, add it in your
 login-shell profile (`~/.zprofile` for zsh, `~/.profile` for bash):
 
     export PATH="$HOME/.local/bin:$PATH"
+
+Update it by running the script again.
 
 ## Go
 
@@ -31,9 +33,13 @@ login-shell profile (`~/.zprofile` for zsh, `~/.profile` for bash):
 
 This puts the binary in `~/.local/bin`; add it to `PATH` as shown above.
 
+Update it by running the command again.
+
 ## Nix
 
     nix profile add gitlab:git-remote-syncfolder/git-remote-syncfolder
+
+Update it with `nix profile upgrade git-remote-syncfolder`.
 
 ## Home Manager
 
@@ -73,3 +79,19 @@ in {
 ```
 
 Activate it with `home-manager switch --flake .`.
+
+Update it with `nix flake update git-remote-syncfolder`, then activate it again.
+
+## Windows
+
+Install Git and Go, then open a new terminal:
+
+    winget install Git.Git GoLang.Go
+
+Install the helper:
+
+    go install gitlab.com/git-remote-syncfolder/git-remote-syncfolder@main
+
+This puts it in `%USERPROFILE%\go\bin`, which Go's installer adds to `PATH`.
+
+Update it by running the `go install` command again.

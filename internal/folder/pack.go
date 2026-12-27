@@ -282,7 +282,7 @@ func tier(size int64) int { return (bits.Len64(uint64(size)) - 1) / 3 }
 func (f Folder) deletePack(name string) error {
 	base := strings.TrimSuffix(name, ".pack")
 	for _, ext := range []string{".idx", ".rev", ".pack"} {
-		if err := os.Remove(f.Path("objects", "pack", base+ext)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := remove(f.Path("objects", "pack", base+ext)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

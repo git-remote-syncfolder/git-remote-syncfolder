@@ -1,7 +1,6 @@
 package helper
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -129,11 +128,7 @@ func TestRefreshFailureKeepsState(t *testing.T) {
 	if before == nil {
 		t.Fatal("first refresh left no state")
 	}
-	notDir := filepath.Join(rootFolder, "notdir")
-	if err := os.WriteFile(notDir, nil, 0o666); err != nil {
-		t.Fatal(err)
-	}
-	h.c.f = folder.Folder(notDir)
+	h.c.f = folder.Folder("invalid\x00")
 	if err := h.refresh(); err == nil {
 		t.Fatal("refresh with an unreadable folder succeeded")
 	}
