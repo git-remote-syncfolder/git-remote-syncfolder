@@ -18,11 +18,7 @@ func (h *helper) importObjects(oids []string) error {
 		return nil
 	}
 	// A push across object formats is rejected by apply; importing would corrupt.
-	working, err := h.work.Run("rev-parse", "--show-object-format")
-	if err != nil {
-		return err
-	}
-	if f := h.format(); f != "" && f != working {
+	if h.format() != h.workFormat {
 		return nil
 	}
 	dirs, err := h.importAlternates()

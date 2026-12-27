@@ -39,18 +39,18 @@ func (c *cache) withMerges() git.Repo {
 	return c.With("GIT_OBJECT_DIRECTORY=" + c.merges())
 }
 
-// automerge merges the diverged pushes of each branch in v, the view of events,
-// as far as they merge without conflicts. It writes only the merges directory;
-// a branch it cannot merge stays as it is.
-func (c *cache) automerge(v *eventlog.View, events []eventlog.Event) {
+// automerge merges the diverged pushes of each branch in the view of st, as far
+// as they merge without conflicts. It writes only the merges directory; a branch
+// it cannot merge stays as it is.
+func (c *cache) automerge(st *state) {
 	if !c.merge {
 		return
 	}
-	for ref := range v.Refs {
-		if !v.Mergeable(ref) {
+	for ref := range st.view.Refs {
+		if !st.view.Mergeable(ref) {
 			continue
 		}
-		if err := c.mergeBranch(v, ref, events); err != nil {
+		if err := c.mergeBranch(st, ref); err != nil {
 			c.warn("cannot merge the diverged pushes of %s: %v", shortRef(ref.String()), err)
 		}
 	}
@@ -58,16 +58,16 @@ func (c *cache) automerge(v *eventlog.View, events []eventlog.Event) {
 
 // mergeBranch merges the diverged pushes of ref unless their objects have not
 // all synced, which state.incomplete reports, or that would revive commits.
-func (c *cache) mergeBranch(v *eventlog.View, ref eventlog.RefName, events []eventlog.Event) error {
-	live := v.Refs[ref].Live()
+func (c *cache) mergeBranch(st *state, ref eventlog.RefName) error {
+	live := st.view.Refs[ref].Live()
 	var tips []string
 	for _, e := range live {
 		tips = append(tips, e.Value.String())
 	}
-	if gone, err := absent(c.Repo, tips); err != nil || len(gone) > 0 {
-		return err
+	if slices.ContainsFunc(tips, func(id string) bool { return slices.Contains(st.gone, id) }) {
+		return nil
 	}
-	revives, dropped := eventlog.Revives(events, ref, live)
+	revives, dropped := eventlog.Revives(st.events, ref, live)
 	if revives {
 		return nil
 	}
@@ -79,7 +79,7 @@ func (c *cache) mergeBranch(v *eventlog.View, ref eventlog.RefName, events []eve
 	}
 	value, parts, err := c.mergeTips(live)
 	if err == nil && value != live[0].Value {
-		v.Merge(ref, value, parts)
+		st.view.Merge(ref, value, parts)
 	}
 	return err
 }
@@ -197,11 +197,7 @@ func (c *cache) mergeCommit(e, older eventlog.Entry, value eventlog.Value) (even
 
 // showMerges marks the branches of v whose stored value merges diverged
 // pushes, as the last refresh computed it.
-func (c *cache) showMerges(v *eventlog.View) error {
-	stored, err := refs(c.Repo)
-	if err != nil {
-		return err
-	}
+func (c *cache) showMerges(v *eventlog.View, stored map[eventlog.RefName]eventlog.Value) {
 	anc := git.NewAncestry(c.withMerges())
 	for ref, rv := range v.Refs {
 		value, live := stored[ref], rv.Live()
@@ -219,5 +215,4 @@ func (c *cache) showMerges(v *eventlog.View) error {
 			v.Merge(ref, value, parts)
 		}
 	}
-	return nil
 }

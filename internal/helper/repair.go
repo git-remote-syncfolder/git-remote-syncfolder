@@ -20,21 +20,17 @@ func (h *helper) repair() error {
 	if _, err := os.Stat(h.f.Path("objects", "pack")); err != nil {
 		return nil
 	}
-	if working, err := h.work.Run("rev-parse", "--show-object-format"); err != nil || working != h.f.Format() {
-		return err
+	if h.workFormat != h.f.Format() {
+		return nil
 	}
 	values := kept(h.st.events)
-	if lost, err := h.lost(values); err != nil || !lost {
-		return err
+	if !h.lost(values) {
+		return nil
 	}
 
-	objects, err := h.work.Run("rev-parse", "--path-format=absolute", "--git-path", "objects")
-	if err != nil {
-		return err
-	}
 	// The working repo's objects bridge the gaps; the pack gets only what the
 	// store lacks. Objects neither has are skipped.
-	g := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES="+objects, "GIT_NO_LAZY_FETCH=1")
+	g := h.c.With("GIT_ALTERNATE_OBJECT_DIRECTORIES="+h.objects, "GIT_NO_LAZY_FETCH=1")
 	have, err := present(g, values)
 	if err != nil {
 		return err
@@ -58,14 +54,14 @@ func (h *helper) repair() error {
 	return h.refresh()
 }
 
-// lost reports whether the store lacks one of values or a commit below one.
-func (h *helper) lost(values []string) (bool, error) {
-	gone, err := absent(h.c.Repo, values)
-	if err != nil || len(gone) > 0 {
-		return len(gone) > 0, err
+// lost reports whether the store lacks one of values, the kept ones of the last
+// refresh, or a commit below one.
+func (h *helper) lost(values []string) bool {
+	if len(h.st.gone) > 0 {
+		return true
 	}
-	_, err = h.c.Pipe(asLines(values), "rev-list", "--quiet", "--stdin")
-	return err != nil, nil
+	_, err := h.c.Pipe(asLines(values), "rev-list", "--quiet", "--stdin")
+	return err != nil
 }
 
 // present returns the IDs among ids that g has; excluding only these keeps a

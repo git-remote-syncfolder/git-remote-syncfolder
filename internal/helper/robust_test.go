@@ -156,6 +156,46 @@ func TestRobustUnreadableRefsKeepState(t *testing.T) {
 	expectRefs(t, a.list(), want)
 }
 
+// TestRobustUnchangedPeerLog: a peer's log ref that still names the accepted
+// log is enough, whatever else of its repo is damaged; a damaged ref is not.
+func TestRobustUnchangedPeerLog(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	f := filepath.Join(root, "folder")
+	a, b := newCheckout(t, filepath.Join(root, "a"), f), newCheckout(t, filepath.Join(root, "b"), f)
+	x := a.commit("x")
+	a.mustPush(branch("main"))
+	want := map[string]string{"HEAD": "@refs/heads/main", "refs/heads/main": x}
+	expectRefs(t, b.list(), want)
+
+	repo := dataFolder(t, f).Path(a.id() + ".git")
+	log := filepath.Join(repo, "refs", "syncfolder", "log")
+	tip, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		file, content string
+		warns         bool
+	}{
+		{log, strings.Repeat("0", len(tip)-1) + "\n", false}, // Git ignores it.
+		{log, string(tip), false},
+		{filepath.Join(repo, "packed-refs"), "deadb", false},
+		{log, string(tip[:20]), true},
+		{log, "", true},
+	} {
+		if err := os.WriteFile(tc.file, []byte(tc.content), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		var buf strings.Builder
+		b.stderr = &buf
+		expectRefs(t, b.list(), want)
+		if warns := strings.Contains(buf.String(), "keeping the earlier state"); warns != tc.warns {
+			t.Errorf("%s = %q: warnings %q", filepath.Base(tc.file), tc.content, buf.String())
+		}
+	}
+}
+
 // TestRobustInterruptedInitRecovers: a first push that died while creating the
 // checkout repo does not block the next one.
 func TestRobustInterruptedInitRecovers(t *testing.T) {
@@ -215,7 +255,7 @@ func TestFirstPushHeadReplacesOwnHead(t *testing.T) {
 	}
 }
 
-// TestRobustStaleTmpRefCleanedUp: a tmp ref left by a killed fetch is gone
+// TestRobustStaleTmpRefCleanedUp: a tmp ref that an older version left is gone
 // after the next refresh.
 func TestRobustStaleTmpRefCleanedUp(t *testing.T) {
 	t.Parallel()

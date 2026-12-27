@@ -15,6 +15,7 @@ import (
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/folder"
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/git"
+	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/object"
 )
 
 // pushSpec is one "push [+]<src>:<dst>" command; src is empty for a delete.
@@ -89,18 +90,11 @@ func (h *helper) apply(specs []pushSpec) error {
 	if h.self == "" {
 		return errors.New("pushing needs a named remote")
 	}
-	format, err := h.work.Run("rev-parse", "--show-object-format")
-	if err != nil {
-		return err
-	}
+	format := h.workFormat
 	if f := h.f.Format(); f != "" && f != format {
 		return fmt.Errorf("the folder holds %s objects, this repository %s", f, format)
 	}
-	objects, err := h.work.Run("rev-parse", "--path-format=absolute", "--git-path", "objects")
-	if err != nil {
-		return err
-	}
-	c := h.c.withMerges().With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects)
+	c := h.c.withMerges().With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + h.objects)
 	anc, v := git.NewAncestry(c), h.st.view
 	changes, statuses, deleted, err := h.changesFor(specs, v, anc, format)
 	if err != nil {
@@ -160,6 +154,7 @@ func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ance
 	changes := map[eventlog.RefName]*eventlog.Change{}
 	statuses := make([]string, len(specs))
 	deleted := map[eventlog.RefName]bool{}
+	var srcs []string
 	for i, s := range specs {
 		dst, err := eventlog.ParseRef(s.dst)
 		if err != nil {
@@ -169,20 +164,16 @@ func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ance
 		if s.src == "" {
 			deleted[dst] = true
 		}
-		// HEAD is not advertised for push; Git maps main:HEAD to refs/heads/HEAD.
-		if dst.IsHEAD() || s.src != "" && dst.String() == "refs/heads/HEAD" {
-			statuses[i] = headPush
+		if statuses[i] = refuse(s, dst); statuses[i] == "" && s.src != "" {
+			srcs = append(srcs, s.src)
+		}
+	}
+	sources := h.resolve(srcs)
+	for i, s := range specs {
+		if statuses[i] != "" {
 			continue
 		}
-		// receive-pack allows one-level names such as refs/stash only for deletes.
-		if s.src != "" && !strings.Contains(strings.TrimPrefix(dst.String(), "refs/"), "/") {
-			statuses[i] = funnyRefname
-			continue
-		}
-		if s.src != "" && dst.IsConflict() {
-			statuses[i] = s.dst + " has a sync-conflict part and accepts only deletes"
-			continue
-		}
+		dst, _ := eventlog.ParseRef(s.dst)
 		// Only deletes get here for a conflict ref.
 		if c, ok := v.Conflicts[dst]; ok {
 			ch := change(changes, c.Ref)
@@ -191,19 +182,23 @@ func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ance
 		}
 		ch := change(changes, dst)
 		if s.src != "" {
-			raw, err := h.work.Run("rev-parse", "--verify", s.src)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			if ch.Value, err = eventlog.ParseValue(raw, format); err != nil {
-				return nil, nil, nil, err
-			}
-			if oid, ok := ch.Value.OID(); ok && dst.IsBranch() {
-				typ, err := h.work.Run("cat-file", "-t", oid.String())
-				if err != nil {
+			src, ok := sources[s.src]
+			var err error
+			if !ok {
+				if src.id, err = h.work.Run("rev-parse", "--verify", s.src); err != nil {
 					return nil, nil, nil, err
 				}
-				if typ != "commit" {
+			}
+			if ch.Value, err = eventlog.ParseValue(src.id, format); err != nil {
+				return nil, nil, nil, err
+			}
+			if oid, isObject := ch.Value.OID(); isObject && dst.IsBranch() {
+				if !ok {
+					if src.kind, err = h.work.Run("cat-file", "-t", oid.String()); err != nil {
+						return nil, nil, nil, err
+					}
+				}
+				if src.kind != "commit" {
 					statuses[i] = nonCommit
 					continue
 				}
@@ -214,6 +209,45 @@ func (h *helper) changesFor(specs []pushSpec, v eventlog.View, anc eventlog.Ance
 		ch.Replaces = append(ch.Replaces, rv.Replaces(ch.Value, h.self, anc)...)
 	}
 	return changes, statuses, deleted, nil
+}
+
+// refuse returns why a push must not name dst, whatever it holds, or "".
+func refuse(s pushSpec, dst eventlog.RefName) string {
+	switch {
+	// HEAD is not advertised for push; Git maps main:HEAD to refs/heads/HEAD.
+	case dst.IsHEAD() || s.src != "" && dst.String() == "refs/heads/HEAD":
+		return headPush
+	// receive-pack allows one-level names such as refs/stash only for deletes.
+	case s.src != "" && !strings.Contains(strings.TrimPrefix(dst.String(), "refs/"), "/"):
+		return funnyRefname
+	case s.src != "" && dst.IsConflict():
+		return s.dst + " has a sync-conflict part and accepts only deletes"
+	}
+	return ""
+}
+
+// source is the object that a pushed name stands for.
+type source struct{ id, kind string }
+
+// resolve looks up the pushed names srcs in the working repo with one Git
+// command. It leaves out those that Git does not find, or all if it fails.
+func (h *helper) resolve(srcs []string) map[string]source {
+	if len(srcs) == 0 {
+		return nil
+	}
+	out, err := h.work.Pipe(asLines(srcs), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	lines := strings.Split(out, "\n")
+	if err != nil || len(lines) != len(srcs) {
+		return nil
+	}
+	sources := map[string]source{}
+	for i, line := range lines {
+		switch id, kind, _ := strings.Cut(line, " "); kind {
+		case "commit", "tree", "blob", "tag":
+			sources[srcs[i]] = source{id, kind}
+		}
+	}
+	return sources
 }
 
 // change returns the change of ref, a delete until set.
@@ -344,11 +378,7 @@ func (h *helper) write(c git.Repo, format string, ev eventlog.Event, post eventl
 	date := fmt.Sprintf("%d +0000", ev.Date)
 	g := h.f.Repo(h.self).With("GIT_AUTHOR_NAME="+h.name(), "GIT_AUTHOR_EMAIL="+h.self, "GIT_AUTHOR_DATE="+date,
 		"GIT_COMMITTER_NAME=git-remote-syncfolder", "GIT_COMMITTER_EMAIL="+h.self, "GIT_COMMITTER_DATE="+date)
-	tree, err := g.Run("hash-object", "-t", "tree", "--stdin")
-	if err != nil {
-		return err
-	}
-	args := []string{"commit-tree", tree}
+	args := []string{"commit-tree", object.EmptyTree(format)}
 	if ownTip != "" {
 		args = append(args, "-p", ownTip)
 	}
@@ -365,7 +395,11 @@ func (h *helper) write(c git.Repo, format string, ev eventlog.Event, post eventl
 	for name := range post.Conflicts {
 		delete(want, name)
 	}
-	_, stored, err := storeRefs(g, want, h.stderr)
+	before, err := refs(g)
+	if err != nil {
+		return err
+	}
+	_, stored, err := storeRefs(g, before.view, want, h.stderr)
 	if err != nil {
 		return err
 	}

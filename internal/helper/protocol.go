@@ -4,6 +4,7 @@ package helper
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"gitlab.com/git-remote-syncfolder/git-remote-syncfolder/internal/eventlog"
@@ -24,19 +26,21 @@ import (
 
 // helper serves one remote-helper session for a remote and its folder.
 type helper struct {
-	work   git.Repo  // the working repo, as Git set it up for the session
-	stderr io.Writer // where warnings and the conflict block go; nil is os.Stderr
-	root   string    // synced folder root, as named by the remote URL
-	f      folder.Folder
-	remote string
-	self   string // checkout ID; empty without a named remote
-	gitDir string // working repo's common dir; empty outside a repo
-	temp   string // temporary cache dir without a checkout ID
-	c      *cache
-	st     *state
-	merge  bool // syncfolder.automerge is set
-	dryRun bool
-	quiet  bool // verbosity 0: no informational conflict block
+	work       git.Repo  // the working repo, as Git set it up for the session
+	stderr     io.Writer // where warnings and the conflict block go; nil is os.Stderr
+	root       string    // synced folder root, as named by the remote URL
+	f          folder.Folder
+	remote     string
+	self       string // checkout ID; empty without a named remote
+	gitDir     string // working repo's common dir; empty outside a repo, as the next two
+	objects    string // working repo's object directory
+	workFormat string // working repo's object format
+	temp       string // temporary cache dir without a checkout ID
+	c          *cache
+	st         *state
+	merge      bool // syncfolder.automerge is set
+	dryRun     bool
+	quiet      bool // verbosity 0: no informational conflict block
 }
 
 // Run serves one remote-helper session on stdin and stdout, as Git starts it.
@@ -137,21 +141,47 @@ func newHelper(work git.Repo, stderr io.Writer, remote, url string) (*helper, er
 		return nil, err
 	}
 	h := &helper{work: work, stderr: &onceWriter{w: orStderr(stderr)}, root: path, f: f, remote: remote}
-	merge, err := work.Run("config", "--type=bool", "--default=false", "syncfolder.automerge")
-	if err != nil {
-		return nil, err
+	inRepo := work.Getenv("GIT_DIR") != ""
+	var config map[string]string
+	var configErr, layoutErr error
+	// At the same time, as each one waits for a new process.
+	var wg sync.WaitGroup
+	for _, query := range []func(){
+		git.PrepareBare,
+		func() { config, configErr = work.Config() },
+		func() {
+			if inRepo {
+				h.gitDir, h.objects, h.workFormat, layoutErr = work.Layout()
+			}
+		},
+	} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			query()
+		}()
 	}
-	h.merge = merge == "true"
-	if work.Getenv("GIT_DIR") == "" {
+	wg.Wait()
+	if configErr != nil {
+		return nil, configErr
+	}
+	if _, ok := config["syncfolder.automerge"]; ok {
+		merge, err := work.Run("config", "--type=bool", "syncfolder.automerge")
+		if err != nil {
+			return nil, err
+		}
+		h.merge = merge == "true"
+	}
+	if layoutErr != nil {
+		return nil, layoutErr
+	}
+	if !inRepo {
 		return h, nil
 	}
-	if h.gitDir, err = work.Run("rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
-		return nil, err
-	}
-	if _, err := work.Run("config", "remote."+remote+".url"); err != nil {
+	if _, ok := config["remote."+remote+".url"]; !ok {
 		return h, nil
 	}
-	if seed, _ := work.Run("config", "remote."+remote+".syncfolderid"); seed != "" {
+	if seed := strings.TrimSpace(config["remote."+remote+".syncfolderid"]); seed != "" {
 		if folder.ValidID(seed) {
 			h.self = CheckoutID(seed, h.gitDir)
 			return h, nil
@@ -273,13 +303,7 @@ func checkoutName(host, dir string) string {
 }
 
 // format returns the folder's object format, else the working repo's.
-func (h *helper) format() string {
-	f := h.f.Format()
-	if f == "" && h.gitDir != "" {
-		f, _ = h.work.Run("rev-parse", "--show-object-format")
-	}
-	return f
-}
+func (h *helper) format() string { return cmp.Or(h.f.Format(), h.workFormat) }
 
 // close releases the cache and removes a temporary one.
 func (h *helper) close() {
@@ -361,7 +385,7 @@ func (h *helper) uploadPack(out *bufio.Writer) error {
 	if h.f == "" {
 		h.warn("%s does not exist yet; the first push creates it", h.root)
 	}
-	if gone, _ := absent(h.c.Repo, kept(h.st.events)); len(gone) > 0 {
+	if len(h.st.gone) > 0 {
 		h.warn("objects of earlier pushes have not synced yet")
 		h.warn("%s", lostHint)
 	}

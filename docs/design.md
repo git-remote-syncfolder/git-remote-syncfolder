@@ -276,8 +276,8 @@ There are two waiting times:
 Only `--gc` deletes project data that nobody needs. `--expire` sets the limit. The default is
 `2.weeks.ago`.
 
-1. **Refresh and repair.** Stop if needed objects are missing, or if Git cannot read the log of
-   an accepted checkout. Otherwise something that is still in use could look like garbage.
+1. **Refresh and repair.** Stop if needed objects are missing, or if Git cannot read a changed log
+   of an accepted checkout. Otherwise something that is still in use could look like garbage.
 2. **Find what to keep:** everything reachable from
    - entries that are not replaced, and
    - entries that were first replaced at the limit or later.
@@ -353,8 +353,7 @@ tools do not mark such files; they look empty. The helper treats them as not syn
 
 ### Resetting the cache
 
-The cache keeps the accepted logs in `refs/syncfolder/logs/{ID}`. While it decides
-about a new log, that log is in `refs/syncfolder/tmp/{ID}`.
+The cache keeps the accepted logs in `refs/syncfolder/logs/{ID}`.
 
 The helper empties the cache and starts again if
 

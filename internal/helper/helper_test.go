@@ -1239,6 +1239,41 @@ func TestOpenCacheResetsRejectedRef(t *testing.T) {
 	}
 }
 
+// TestOpenCacheKeepsLogs: a cache is kept if it knows a log, even only this
+// checkout's last push, which tells whether the checkout was copied, but not if
+// the folder has another object format.
+func TestOpenCacheKeepsLogs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ref, format string
+		kept        bool
+	}{
+		{"refs/syncfolder/self", "sha1", true},
+		{"refs/syncfolder/self", "", true},
+		{logsPrefix + strings.Repeat("a", 32), "sha1", true},
+		{"refs/syncfolder/self", "sha256", false},
+		{"refs/heads/main", "sha1", false},
+	} {
+		root := isolate(t)
+		dir := filepath.Join(root, "cache")
+		gitIn(t, root, "init", "-q", "--bare", "--object-format=sha1", dir)
+		commit := gitIn(t, dir, "--git-dir="+dir, "commit-tree", "-m", "x", gitIn(t, dir, "--git-dir="+dir, "mktree"))
+		gitIn(t, dir, "--git-dir="+dir, "update-ref", tc.ref, commit)
+		c, err := openCache(dir, folder.Folder(filepath.Join(root, "missing")), "", tc.format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.lock.Close()
+		got := gitIn(t, dir, "--git-dir="+dir, "for-each-ref", "--format=%(refname)")
+		if kept := got == tc.ref; kept != tc.kept {
+			t.Errorf("%s with format %q: refs %q", tc.ref, tc.format, got)
+		}
+		if own := gitIn(t, dir, "--git-dir="+dir, "rev-parse", "--show-object-format"); tc.format != "" && own != tc.format {
+			t.Errorf("%s with format %q: the cache has %s", tc.ref, tc.format, own)
+		}
+	}
+}
+
 func TestInvalidCheckoutIDIsReplaced(t *testing.T) {
 	t.Parallel()
 	root := isolate(t)
@@ -1254,6 +1289,78 @@ func TestInvalidCheckoutIDIsReplaced(t *testing.T) {
 	}
 	if id := a.id(); !folder.ValidID(id) {
 		t.Fatalf("stored checkout ID = %q", id)
+	}
+}
+
+// TestPushSources: a push finds each source as Git does. One that Git cannot
+// look up fails the push, unless the push is rejected without looking.
+func TestPushSources(t *testing.T) {
+	t.Parallel()
+	root := isolate(t)
+	a := newCheckout(t, filepath.Join(root, "a"), filepath.Join(root, "folder"))
+	x := a.commit("first one")
+	y := a.commit("y")
+	a.mustPush(pushSpec{"main~1", "refs/heads/a"}, pushSpec{":/first one", "refs/heads/b"}, pushSpec{"HEAD", "refs/heads/c"},
+		pushSpec{y, "refs/heads/d"}, pushSpec{"HEAD^{tree}", "refs/tags/tree"})
+	got := a.list()
+	for ref, want := range map[string]string{"refs/heads/a": x, "refs/heads/b": x, "refs/heads/c": y, "refs/heads/d": y,
+		"refs/tags/tree": gitIn(t, a.dir, "rev-parse", "HEAD^{tree}")} {
+		if got[ref] != want {
+			t.Errorf("%s = %s, want %s", ref, got[ref], want)
+		}
+	}
+
+	good := pushSpec{"HEAD", "refs/heads/e"}
+	for _, src := range []string{"nope", "@{u}"} { // cat-file stops at the second.
+		if err := a.push(good, pushSpec{src, "refs/heads/f"}); err == nil || !strings.Contains(err.Error(), "rev-parse") {
+			t.Errorf("push of %s: %v", src, err)
+		}
+		var rejected *pushRejection
+		if err := a.push(good, pushSpec{src, "refs/heads/HEAD"}); !errors.As(err, &rejected) || rejected.Error() != headPush {
+			t.Errorf("push of %s to HEAD: %v", src, err)
+		}
+	}
+	if err := a.push(pushSpec{"HEAD^{tree}", "refs/heads/f"}, good); err == nil || err.Error() != nonCommit {
+		t.Errorf("push of a tree to a branch: %v", err)
+	}
+}
+
+// TestSessionConfig: a session reads the configuration as git config does.
+func TestSessionConfig(t *testing.T) {
+	t.Parallel()
+	seed := strings.Repeat("a", 32)
+	for _, tc := range []struct {
+		config      string
+		merge, fail bool
+	}{
+		{"", false, false},
+		{"[syncfolder]\n\tautomerge = true\n", true, false},
+		{"[syncfolder]\n\tautomerge\n", true, false},
+		{"[SyncFolder]\n\tAutoMerge = yes\n", true, false},
+		{"[syncfolder]\n\tautomerge = true\n\tautomerge = off\n", false, false},
+		{"[syncfolder]\n\tautomerge = nonsense\n\tautomerge = true\n", false, true},
+	} {
+		root := isolate(t)
+		a := newCheckout(t, filepath.Join(root, "a"), filepath.Join(root, "folder"))
+		file, err := os.OpenFile(filepath.Join(a.dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(file, "[remote \"origin\"]\n\tsyncfolderid = \" %s \"\n%s", seed, tc.config)
+		file.Close()
+		h, err := newHelper(a.work(), io.Discard, "origin", a.folder)
+		if (err != nil) != tc.fail {
+			t.Errorf("%q: %v", tc.config, err)
+		}
+		if err != nil {
+			continue
+		}
+		if h.merge != tc.merge {
+			t.Errorf("%q: automerge = %v", tc.config, h.merge)
+		}
+		if want := CheckoutID(seed, h.gitDir); h.self != want {
+			t.Errorf("%q: checkout ID %s, want %s", tc.config, h.self, want)
+		}
 	}
 }
 
@@ -1282,12 +1389,12 @@ func TestRefsHideReservedNamespace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for ref := range got {
+		for ref := range got.view {
 			if ref.String() == reserved {
 				t.Fatalf("refs() exposed %s: %v", reserved, got)
 			}
 		}
-		if got[testRef(t, "refs/heads/main")].String() != commit {
+		if got.view[testRef(t, "refs/heads/main")].String() != commit {
 			t.Fatalf("refs = %v", got)
 		}
 	}
@@ -1322,13 +1429,62 @@ func TestLogRejectsInvalidEvents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := g.Run("update-ref", "refs/syncfolder/log", commit); err != nil {
-			t.Fatal(err)
-		}
 		c := &cache{Repo: git.Bare(repo)}
-		if _, err := c.log("checkout", "refs/syncfolder/log"); err == nil {
+		if _, err := c.log("checkout", commit, nil); err == nil {
 			t.Errorf("event %q accepted", strings.TrimSpace(msg))
 		}
+	}
+}
+
+// TestParseLogsApart: the logs are read together, but each one gets only its
+// own events, and one that misses a commit does not hide the others.
+func TestParseLogsApart(t *testing.T) {
+	t.Parallel()
+	repo := filepath.Join(isolate(t), "repo")
+	gitIn(t, filepath.Dir(repo), "init", "-q", "--bare", repo)
+	tree := gitIn(t, repo, "--git-dir="+repo, "mktree")
+	commit := func(ref string, parent ...string) string {
+		args := []string{"--git-dir=" + repo, "commit-tree", tree, "-m", ref + " deleted"}
+		for _, p := range parent {
+			args = append(args, "-p", p)
+		}
+		return gitIn(t, repo, args...)
+	}
+	a1 := commit("refs/heads/a1")
+	a2 := commit("refs/heads/a2", a1)
+	b1 := commit("refs/heads/b1")
+	b2 := commit("refs/heads/b2", b1)
+	gitIn(t, repo, "--git-dir="+repo, "tag", "-a", "-m", "x", "x", a2)
+	tips := map[string]string{"a": a2, "b": b2, "tag": gitIn(t, repo, "--git-dir="+repo, "rev-parse", "x")}
+	ids := func(evs []eventlog.Event) (ids []string) {
+		for _, ev := range evs {
+			ids = append(ids, ev.ID)
+		}
+		return ids
+	}
+
+	var warned strings.Builder
+	c := &cache{Repo: git.Bare(repo), stderr: &warned}
+	logs := c.parseLogs(tips, c.read(tips))
+	if a, b := ids(logs["a"]), ids(logs["b"]); !slices.Equal(a, []string{a2, a1}) || !slices.Equal(b, []string{b2, b1}) {
+		t.Fatalf("logs %v and %v", a, b)
+	}
+	if n := strings.Count(warned.String(), "unreadable log"); n != 1 || len(logs["tag"]) != 0 {
+		t.Fatalf("a tip that is no commit was read as %v: %q", logs["tag"], warned.String())
+	}
+
+	if err := os.Remove(filepath.Join(repo, "objects", b1[:2], b1[2:])); err != nil {
+		t.Fatal(err)
+	}
+	warned.Reset()
+	delete(tips, "tag")
+	c = &cache{Repo: git.Bare(repo), stderr: &warned}
+	logs = c.parseLogs(tips, c.read(tips))
+	if a := ids(logs["a"]); !slices.Equal(a, []string{a2, a1}) || len(logs["b"]) != 0 {
+		t.Fatalf("logs %v and %v", a, ids(logs["b"]))
+	}
+	if n := strings.Count(warned.String(), "unreadable log"); n != 1 {
+		t.Fatalf("warnings %q", warned.String())
 	}
 }
 
@@ -1909,7 +2065,7 @@ func TestSetHeadSkipsConflictRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if head, ok, err := setHead(g, v, cur); err != nil {
+	if head, ok, err := setHead(g, v, cur.view); err != nil {
 		t.Fatal(err)
 	} else if ok {
 		t.Fatalf("HEAD set to %s, want none", head)

@@ -29,9 +29,10 @@ var Working Repo
 // Bare returns a Repo for the bare repo at dir in a clean environment: no user
 // or system config, and bare repos only via --git-dir, as Git 3.0 defaults to.
 func Bare(dir string) Repo {
+	local := LocalEnvVars()
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(localEnvVars(), name)
+		return slices.Contains(local, name)
 	})
 	return Repo{dir, append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_CONFIG_COUNT=2",
@@ -41,15 +42,21 @@ func Bare(dir string) Repo {
 }
 
 // LocalEnvVars lists the variables that tie Git to a repo, as Git itself reports them.
-func LocalEnvVars() []string { return slices.Clone(localEnvVars()) }
-
-var localEnvVars = sync.OnceValue(func() []string {
-	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+func LocalEnvVars() []string {
+	vars, err := localEnvVars()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "git-remote-syncfolder: git not found:", err)
 		os.Exit(1)
 	}
-	return strings.Fields(string(out))
+	return slices.Clone(vars)
+}
+
+// PrepareBare runs the Git command that the first Bare needs.
+func PrepareBare() { _, _ = localEnvVars() }
+
+var localEnvVars = sync.OnceValues(func() ([]string, error) {
+	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+	return strings.Fields(string(out)), err
 })
 
 // Command returns a git command on r.
@@ -75,6 +82,45 @@ func (r Repo) Pipe(stdin string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %s", args[0], cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+// Layout returns the absolute paths of r's common Git directory and its object
+// directory, and its object format.
+func (r Repo) Layout() (commonDir, objects, format string, err error) {
+	questions := [][]string{{"--git-common-dir"}, {"--git-path", "objects"}, {"--show-object-format"}}
+	ask := func(questions ...[]string) (string, error) {
+		return r.Run(append([]string{"rev-parse", "--path-format=absolute"}, slices.Concat(questions...)...)...)
+	}
+	out, err := ask(questions...)
+	if err != nil {
+		return "", "", "", err
+	}
+	answers := strings.Split(out, "\n")
+	if len(answers) != len(questions) { // A path has a line break.
+		answers = nil
+		for _, question := range questions {
+			if out, err = ask(question); err != nil {
+				return "", "", "", err
+			}
+			answers = append(answers, out)
+		}
+	}
+	return strings.TrimSpace(answers[0]), strings.TrimSpace(answers[1]), answers[2], nil
+}
+
+// Config returns the last value of each configuration variable of r, with
+// section and variable names in lower case.
+func (r Repo) Config() (map[string]string, error) {
+	out, err := r.Run("config", "-z", "--list")
+	if err != nil {
+		return nil, err
+	}
+	config := map[string]string{}
+	for entry := range strings.SplitSeq(out, "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		config[key] = value
+	}
+	return config, nil
 }
 
 // Getenv returns r's environment variable name, as its commands see it.

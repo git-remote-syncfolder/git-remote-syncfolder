@@ -2,6 +2,8 @@ package git
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -138,5 +140,42 @@ func TestRepoGetenv(t *testing.T) {
 	}
 	if got := Bare(t.TempDir()).Getenv("GIT_DIR"); got != "" {
 		t.Errorf("Bare GIT_DIR = %q, want none", got)
+	}
+}
+
+// TestLayout: Layout finds what git rev-parse does, even if the path has a line
+// break, which Windows does not allow.
+func TestLayout(t *testing.T) {
+	names := []string{"plain"}
+	if runtime.GOOS != "windows" {
+		names = append(names, "line\nbreak")
+	}
+	for _, name := range names {
+		dir := filepath.Join(t.TempDir(), name)
+		r := Bare(dir)
+		if _, err := r.Run("init", "-q", "--bare", "--object-format=sha256"); err != nil {
+			t.Fatal(err)
+		}
+		want, err := r.Run("rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err != nil {
+			t.Fatal(err)
+		}
+		commonDir, objects, format, err := r.Layout()
+		if err != nil || commonDir != want || objects != want+"/objects" || format != "sha256" {
+			t.Errorf("%q: Layout = %q, %q, %q, %v", name, commonDir, objects, format, err)
+		}
+	}
+}
+
+// TestEmptyTree: object.EmptyTree knows what Git writes.
+func TestEmptyTree(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		r := Bare(filepath.Join(t.TempDir(), "x.git"))
+		if _, err := r.Run("init", "-q", "--bare", "--object-format="+format); err != nil {
+			t.Fatal(err)
+		}
+		if want, err := r.Run("mktree"); err != nil || object.EmptyTree(format) != want {
+			t.Errorf("EmptyTree(%s) = %s, want %s, %v", format, object.EmptyTree(format), want, err)
+		}
 	}
 }

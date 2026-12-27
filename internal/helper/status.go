@@ -2,7 +2,6 @@ package helper
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -57,23 +56,23 @@ func Status(args []string) error {
 // without changing it; it warns on stderr, or os.Stderr if nil.
 func readView(dir string, stderr io.Writer) (eventlog.View, error) {
 	c := &cache{Repo: git.Bare(dir), dir: dir, stderr: stderr}
-	var err error
-	if c.format, err = c.Run("rev-parse", "--show-object-format"); err != nil {
-		return eventlog.View{}, err
-	}
-	own, err := c.ownRefs()
+	own, err := c.refs()
 	if err != nil {
 		return eventlog.View{}, err
 	}
-	v := eventlog.Combine(allEvents(c.parseLogs(own.logs)), git.NewAncestry(c.Repo))
-	missing, err := c.missing(v)
-	for _, line := range slices.Sorted(maps.Values(missing)) {
+	c.format = own.format()
+	events := allEvents(c.parseLogs(own.logs, c.read(own.logs)))
+	v := eventlog.Combine(events, git.NewAncestry(c.Repo))
+	gone, err := absent(c.Repo, kept(events))
+	lines := missing(v, gone)
+	for _, line := range slices.Sorted(maps.Values(lines)) {
 		c.warn("%s", line)
 	}
-	if len(missing) > 0 {
+	if len(lines) > 0 {
 		c.warn("%s", lostHint)
 	}
-	return v, errors.Join(err, c.showMerges(&v))
+	c.showMerges(&v, own.view)
+	return v, err
 }
 
 // printStatus writes HEAD, then each shown name with its value, push date and

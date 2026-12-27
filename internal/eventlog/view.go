@@ -456,7 +456,8 @@ func (v View) PushTargets() map[RefName]Value {
 // not include the shown entry.
 func (rv RefView) Rewrite(value Value, a Ancestry) bool {
 	oid, ok := value.OID()
-	return len(rv.live) > 0 && ok && a.IsAncestor(oid, oid) && !contains(a, value, rv.Value())
+	// Mostly the value includes the entry, which one query tells.
+	return len(rv.live) > 0 && ok && !contains(a, value, rv.Value()) && a.IsAncestor(oid, oid)
 }
 
 // Replaces returns the events whose entries a push of value replaces: every
