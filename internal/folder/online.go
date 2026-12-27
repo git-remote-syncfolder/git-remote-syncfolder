@@ -7,11 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 )
 
 // onlineOnly reports whether the file or directory at path is online-only:
 // listed by the sync tool, but its content not yet downloaded.
 var onlineOnly = isDataless
+
+// parallelDownloads is how many online-only files and folders are downloaded at once.
+const parallelDownloads = 8
 
 // materialize downloads the online-only file at path by reading it, or lists
 // the online-only directory; offline, this waits until the sync tool can download.
@@ -128,9 +132,18 @@ func (f Folder) download(waiting func(files int, size int64)) (stuck []string, e
 			return stuck, nil
 		}
 		waiting(files, size)
+		var wg sync.WaitGroup
+		slots := make(chan struct{}, parallelDownloads)
 		for _, path := range paths {
 			done[path] = true
-			materialize(path)
+			slots <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				materialize(path)
+				<-slots
+			}()
 		}
+		wg.Wait()
 	}
 }

@@ -1,19 +1,24 @@
 package folder
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeOnline simulates online-only files: each path in pending reads as
 // online-only until materialize downloads it, unless it is in stuck.
 type fakeOnline struct {
 	pending, stuck map[string]bool
-	events         []string // "seen <path>" or "get <path>", in order
+	mu             sync.Mutex // held by materialize, which runs in parallel
+	events         []string   // "seen <path>" or "get <path>", in order
 }
 
 // install makes the folder package use f until the test ends.
@@ -25,6 +30,8 @@ func (f *fakeOnline) install(t *testing.T) {
 		return f.pending[path]
 	}
 	materialize = func(path string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		f.events = append(f.events, "get "+path)
 		if !f.stuck[path] {
 			delete(f.pending, path)
@@ -89,6 +96,47 @@ func TestResolveDownloadsOnlineOnlyFiles(t *testing.T) {
 	}
 	if seen, got := slices.Index(fake.events, "seen "+main), slices.Index(fake.events, "get "+refs); seen < got {
 		t.Fatalf("looked into the online-only %s before downloading it: %v", refs, fake.events)
+	}
+}
+
+// TestResolveDownloadsInParallel: Resolve downloads parallelDownloads files at
+// once, not more.
+func TestResolveDownloadsInParallel(t *testing.T) {
+	files := map[string]string{}
+	for i := range 3 * parallelDownloads {
+		files[fmt.Sprintf("objects/pack/%d.pack", i)] = "x"
+	}
+	root, v := onlineRoot(t, files)
+	fake := &fakeOnline{pending: map[string]bool{}}
+	for name := range files {
+		fake.pending[filepath.Join(v, name)] = true
+	}
+	fake.install(t)
+	get := materialize
+	var running atomic.Int32
+	full := make(chan struct{})
+	reached := sync.OnceFunc(func() { close(full) })
+	materialize = func(path string) {
+		switch n := running.Add(1); {
+		case n == parallelDownloads:
+			reached()
+		case n > parallelDownloads:
+			t.Errorf("%d downloads at once", n)
+		}
+		select {
+		case <-full:
+		case <-time.After(5 * time.Second):
+			t.Errorf("only %d download(s) at once", running.Load())
+			reached()
+		}
+		get(path)
+		running.Add(-1)
+	}
+	if _, err := Resolve(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.pending) != 0 {
+		t.Fatalf("still online-only: %v", fake.pending)
 	}
 }
 
