@@ -23,6 +23,18 @@ type Ancestry interface {
 type Entry struct {
 	*Event
 	Change
+	rank rank
+}
+
+// rank orders entries by date, but always above those they replace: if its clock
+// was behind, an entry takes the highest of their ranks, one step up.
+type rank struct {
+	date int64
+	step int
+}
+
+func (x rank) compare(y rank) int {
+	return cmp.Or(cmp.Compare(x.date, y.date), cmp.Compare(x.step, y.step))
 }
 
 // RefView is one ref of the combined view; live[0] is the winner, shown as the
@@ -190,9 +202,9 @@ func contains(a Ancestry, x, y Value) bool {
 	return isAncestor(a, y, x)
 }
 
-// entryOrder is Combine's ordering: newest first, ties by checkout ID and event ID.
+// entryOrder is Combine's ordering: highest rank first, ties by checkout ID and event ID.
 func entryOrder(x, y Entry) int {
-	return cmp.Or(cmp.Compare(y.Date, x.Date), strings.Compare(x.Checkout, y.Checkout), strings.Compare(x.ID, y.ID))
+	return cmp.Or(y.rank.compare(x.rank), strings.Compare(x.Checkout, y.Checkout), strings.Compare(x.ID, y.ID))
 }
 
 type refResult struct {
@@ -229,12 +241,45 @@ func Replaced(events []Event) map[EntryKey]int64 {
 	return replaced
 }
 
+// ranker returns a function that ranks the entries of events.
+func ranker(events []Event) func(EntryKey) rank {
+	entries := map[EntryKey]Entry{}
+	for i := range events {
+		for _, c := range events[i].Changes {
+			entries[EntryKey{events[i].ID, c.Ref.name}] = Entry{Event: &events[i], Change: c}
+		}
+	}
+	ranks := map[EntryKey]rank{}
+	var rankOf func(EntryKey) rank
+	rankOf = func(k EntryKey) rank {
+		if r, ok := ranks[k]; ok {
+			return r
+		}
+		e, ok := entries[k]
+		if !ok {
+			return rank{} // Its log has not synced yet.
+		}
+		best := rank{date: e.Date}
+		for _, id := range e.Replaces {
+			r := rankOf(EntryKey{id, k.Ref})
+			r.step++
+			if r.compare(best) > 0 {
+				best = r
+			}
+		}
+		ranks[k] = best
+		return best
+	}
+	return rankOf
+}
+
 // Combine computes the view of the events of all logs; it is a pure function
 // of the event set, so neither event order nor change order matters. The
-// newest live entry wins, ties broken by checkout ID then event ID, which are
-// assumed unique.
+// highest ranked live entry wins, ties broken by checkout ID then event ID,
+// which are assumed unique.
 func Combine(events []Event, a Ancestry) View {
 	replaced := Replaced(events)
+	rankOf := ranker(events)
 
 	groups := map[string][]Entry{}
 	var order []string
@@ -243,13 +288,14 @@ func Combine(events []Event, a Ancestry) View {
 			if c.Value.IsDelete() {
 				continue
 			}
-			if _, ok := replaced[EntryKey{events[i].ID, c.Ref.name}]; ok {
+			k := EntryKey{events[i].ID, c.Ref.name}
+			if _, ok := replaced[k]; ok {
 				continue
 			}
 			if _, ok := groups[c.Ref.name]; !ok {
 				order = append(order, c.Ref.name)
 			}
-			groups[c.Ref.name] = append(groups[c.Ref.name], Entry{&events[i], c})
+			groups[c.Ref.name] = append(groups[c.Ref.name], Entry{&events[i], c, rankOf(k)})
 		}
 	}
 

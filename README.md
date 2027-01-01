@@ -48,7 +48,7 @@ Git calls it for `syncfolder::{path}` remote URLs.
 It gives each checkout its own push log. Even when two machines
 push to `main`, they write separate files. The helper reads both logs to decide what Git sees.
 
-When pushes diverge, the newest push (by the pusher's clock) keeps the branch name.
+When pushes diverge, the newest push keeps the branch name.
 The others appear as `sync-conflict/{short checkout ID}/{branch}`.
 If a log arrives before its objects, the helper keeps the last complete version until they arrive.
 
@@ -161,8 +161,8 @@ What happens depends on when they meet:
 
 - **Before your push:** if the other push has already synced to your machine, yours is rejected, as on
   a server. `--force` overrides a diverged push, but not a clashing name.
-- **After syncing:** both are kept. The newest, by the pushing machine's clock, keeps its name; each
-  other one becomes the conflict ref `sync-conflict/{short checkout ID}/{name}`.
+- **After syncing:** both are kept. The newest keeps its name; each other one becomes the
+  conflict ref `sync-conflict/{short checkout ID}/{name}`.
 
 A fetch or push reports conflict refs, and `--status` lists them all. To clear one:
 

@@ -113,10 +113,10 @@ func (h *helper) apply(specs []pushSpec) error {
 	for _, ch := range changes {
 		ev.Changes = append(ev.Changes, *ch)
 	}
-	// The event ID is not known yet. It only breaks same-second ties within
-	// this checkout: its own entries of a pushed ref are replaced, and a tie
-	// between clashing names makes "pending" lose and the push be rejected, so
-	// an accepted push has the same view under its real ID.
+	// The event ID is not known yet. It only breaks ties within this checkout:
+	// its own entries of a pushed ref are replaced, and a tie between clashing
+	// names makes "pending" lose and the push be rejected, so an accepted push
+	// has the same view under its real ID.
 	pending := ev
 	pending.ID = "pending"
 	post := eventlog.Combine(append(slices.Clip(h.st.events), pending), anc)

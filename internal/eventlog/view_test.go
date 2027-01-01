@@ -250,6 +250,17 @@ func TestViewConflictTieBreaksByCheckout(t *testing.T) {
 	checkView(t, Combine(events, graph), map[string]string{"refs/heads/main": "c2", "refs/heads/sync-conflict/B/main": "d2"})
 }
 
+// TestViewSlowClockBeatsWhatItSaw: C, whose clock is behind, pushed on B's
+// winner, so it also wins over A's older push.
+func TestViewSlowClockBeatsWhatItSaw(t *testing.T) {
+	v := Combine([]Event{
+		ev(t, "e1", "A", 2, "refs/heads/main updated to d2\n"),
+		ev(t, "f1", "B", 3, "refs/heads/main updated to c2\n"),
+		ev(t, "g1", "C", 1, "refs/heads/main updated to c3, replaces f1\n"),
+	}, graph)
+	checkView(t, v, map[string]string{"refs/heads/main": "c3", "refs/heads/sync-conflict/A/main": "d2"})
+}
+
 func TestViewNeverHidesRewrite(t *testing.T) {
 	v := Combine([]Event{
 		ev(t, "e1", "A", 1, "refs/heads/main updated to c1, force\n"),
@@ -623,7 +634,7 @@ func TestRevives(t *testing.T) {
 			var live []Entry
 			for i := range tc.events {
 				if slices.Contains(tc.live, tc.events[i].ID) {
-					live = append(live, Entry{&tc.events[i], tc.events[i].Changes[0]})
+					live = append(live, Entry{Event: &tc.events[i], Change: tc.events[i].Changes[0]})
 				}
 			}
 			if got, _ := Revives(append(tc.events, base), r("refs/heads/main"), live); got != tc.want {
@@ -683,7 +694,7 @@ func TestRevivesReturnsAllDropped(t *testing.T) {
 		ev(t, "x", "a", 4, ref+"updated to c4, replaces f"),
 		ev(t, "y", "b", 4, ref+"updated to c5"),
 	}
-	live := []Entry{{&events[3], events[3].Changes[0]}, {&events[4], events[4].Changes[0]}}
+	live := []Entry{{Event: &events[3], Change: events[3].Changes[0]}, {Event: &events[4], Change: events[4].Changes[0]}}
 	revives, dropped := Revives(events, r("refs/heads/main"), live)
 	var names []string
 	for _, v := range dropped {

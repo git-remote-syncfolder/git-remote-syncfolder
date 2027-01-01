@@ -55,15 +55,16 @@ func testValues() []Value {
 	}
 }
 
+var testCheckouts = []string{"A", "B", "C"}
+
 // randomEvents builds n events with unique IDs over the small alphabet, no
 // duplicate refs within an event.
 func randomEvents(rng *rand.Rand, n int) []Event {
 	values := testValues()
-	checkouts := []string{"A", "B", "C"}
 	events := make([]Event, 0, n)
 	var prior []string
 	for i := range n {
-		e := Event{ID: fmt.Sprintf("e%d", i), Checkout: checkouts[rng.IntN(len(checkouts))], Date: int64(rng.IntN(4))}
+		e := Event{ID: fmt.Sprintf("e%d", i), Checkout: testCheckouts[rng.IntN(len(testCheckouts))], Date: int64(rng.IntN(4))}
 		perm := rng.Perm(len(testRefNames))
 		for _, j := range perm[:rng.IntN(4)] {
 			if len(prior) > 0 && rng.IntN(3) == 0 {
@@ -105,6 +106,31 @@ func TestCombineIsPureOverEventSet(t *testing.T) {
 			got := canonView(Combine(shuffled(rng, events), graph))
 			if got != want {
 				t.Fatalf("seed %d: shuffled view differs\nwant:\n%s\ngot:\n%s", seed, want, got)
+			}
+		}
+	}
+}
+
+// TestPushBeatsAllItSaw lets checkouts with random clocks sync and push
+// unrelated values: a push must win over every push its checkout had seen.
+func TestPushBeatsAllItSaw(t *testing.T) {
+	main := r("refs/heads/main")
+	for seed := range uint64(40) {
+		rng := rand.New(rand.NewPCG(seed, seed))
+		seen := map[string][]Event{}
+		for i := range 30 {
+			self, peer := testCheckouts[rng.IntN(3)], testCheckouts[rng.IntN(3)]
+			for _, e := range seen[peer] {
+				if !slices.ContainsFunc(seen[self], func(s Event) bool { return s.ID == e.ID }) {
+					seen[self] = append(seen[self], e)
+				}
+			}
+			id := fmt.Sprintf("e%d", i)
+			replaces := Combine(seen[self], dag{}).Ref(main).Replaces(obj(id), self, dag{})
+			seen[self] = append(seen[self], Event{ID: id, Checkout: self, Date: int64(rng.IntN(4)),
+				Changes: []Change{{Ref: main, Value: obj(id), Replaces: replaces}}})
+			if got := Combine(seen[self], dag{}).Ref(main).live[0].ID; got != id {
+				t.Fatalf("seed %d: %s wins over the later push %s", seed, got, id)
 			}
 		}
 	}

@@ -132,8 +132,10 @@ matter.
    to. Exception: this step never hides a force push, even if it goes back to an older commit.
    That was intentional.
 3. **Pick the winner.** The newest push keeps the name. The clock of the pushing machine
-   counts, not the commit date and not the order of arrival. If the times are equal, the
-   smaller checkout ID wins, then the smaller log commit ID.
+   counts, not the commit date and not the order of arrival. But a push always counts as newer
+   than those it replaces, even if its clock was behind. So it also wins over the conflicts it
+   has seen. If two pushes are equally new, the smaller checkout ID wins, then the smaller log
+   commit ID.
 4. **Name the others.** Each other tip with a different value gets a conflict ref, such as
    `refs/heads/sync-conflict/a13e9c02/main`. The short ID is the first eight characters of the
    checkout ID. `HEAD` never gets a conflict ref.
