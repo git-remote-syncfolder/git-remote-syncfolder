@@ -999,7 +999,7 @@ func storePackTiers(t *testing.T, folder string) map[int]int {
 func storePackCount(t *testing.T, folder string) int { return len(storePacks(t, folder)) }
 
 // ageStore backdates a folder replica's packs a year, well past the grace
-// after which a pack may cover a deletion.
+// after which a pack may allow a deletion.
 func ageStore(t *testing.T, folder string) {
 	t.Helper()
 	dir := dataDirMaybe(folder)

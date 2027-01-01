@@ -53,7 +53,7 @@ func TestHelp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const synopsis = "git-remote-syncfolder --gc [--expire=<time>] [--confirm-uploads-done] [<remote>]"
+	const synopsis = "git-remote-syncfolder --gc [--expire=<time>] [--dry-run] [<remote>]"
 	run := func(args ...string) (string, string, error) {
 		var stdout, stderr strings.Builder
 		cmd := exec.Command(bin, args...)
@@ -74,7 +74,8 @@ func TestHelp(t *testing.T) {
 	}
 
 	// Direct commands check their arguments before looking for a checkout.
-	for _, args := range [][]string{{"--status", "a", "b"}, {"--status", "-x"}, {"--gc", "a", "b"}} {
+	for _, args := range [][]string{{"--status", "a", "b"}, {"--status", "-x"}, {"--gc", "a", "b"},
+		{"--cleanup-assume-uploads-done", "a", "b"}, {"--cleanup-assume-uploads-done", "--expire=now"}} {
 		cmd := exec.Command(bin, args...)
 		cmd.Dir = t.TempDir()
 		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), synopsis) {

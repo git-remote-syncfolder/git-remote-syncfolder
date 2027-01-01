@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -124,7 +124,7 @@ func (fx *packFixture) packNames() []string {
 
 func (fx *packFixture) packCount() int { return len(fx.packNames()) }
 
-// age makes every store pack old enough to cover a deletion.
+// age makes every store pack old enough to allow a deletion.
 func (fx *packFixture) age() {
 	old := time.Now().Add(-packExpire - time.Minute)
 	for _, name := range fx.packNames() {
@@ -132,6 +132,13 @@ func (fx *packFixture) age() {
 			fx.t.Fatal(err)
 		}
 	}
+}
+
+// afterPush merges small packs and cleans up, as each push does.
+func (fx *packFixture) afterPush() error {
+	_, err := fx.f.MergePacks(fx.id)
+	_, cleanErr := fx.f.Cleanup(false, false)
+	return errors.Join(err, cleanErr)
 }
 
 // tierCounts returns the number of store packs per size tier.
@@ -205,10 +212,10 @@ func flipMiddle(t *testing.T, path string) func() {
 	}
 }
 
-// TestCompactKeepsObjectsAndShrinks combines packs after each push and checks
+// TestCleanupKeepsObjectsAndShrinks combines packs after each push and checks
 // that the store keeps every object, few packs per tier, and both merges and
 // deletes packs.
-func TestCompactKeepsObjectsAndShrinks(t *testing.T) {
+func TestCleanupKeepsObjectsAndShrinks(t *testing.T) {
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			fx := newPackFixture(t, format)
@@ -217,7 +224,7 @@ func TestCompactKeepsObjectsAndShrinks(t *testing.T) {
 			for i := range pushes {
 				fx.writePack(fmt.Sprintf("c%d", i))
 				written := fx.packNames()
-				if err := fx.f.Compact(fx.id); err != nil {
+				if err := fx.afterPush(); err != nil {
 					t.Fatal(err)
 				}
 				fx.age()
@@ -257,9 +264,9 @@ func TestCompactKeepsObjectsAndShrinks(t *testing.T) {
 	}
 }
 
-// TestCompactDefersMergedInputs: the merged inputs stay, and are not merged
+// TestCleanupDefersMergedInputs: the merged inputs stay, and are not merged
 // again, until the merged pack is old enough to have synced.
-func TestCompactDefersMergedInputs(t *testing.T) {
+func TestCleanupDefersMergedInputs(t *testing.T) {
 	fx := newPackFixture(t, "sha1")
 	for i := range 8 {
 		fx.writePack(fmt.Sprintf("c%d", i))
@@ -271,7 +278,7 @@ func TestCompactDefersMergedInputs(t *testing.T) {
 	}
 
 	for range 2 {
-		if err := fx.f.Compact(fx.id); err != nil {
+		if err := fx.afterPush(); err != nil {
 			t.Fatal(err)
 		}
 		if got := fx.packCount(); got != 9 {
@@ -284,14 +291,14 @@ func TestCompactDefersMergedInputs(t *testing.T) {
 		t.Fatalf("tiers = %v, want the new pack in the inputs' tier", fx.tierCounts())
 	}
 	before = fx.objects()
-	if err := fx.f.Compact(fx.id); err != nil {
+	if err := fx.afterPush(); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.packCount(); got != 10 {
 		t.Fatalf("packs = %d, want the eight inputs, the merged one and the new one", got)
 	}
 	fx.age()
-	if err := fx.f.Compact(fx.id); err != nil {
+	if err := fx.afterPush(); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.packNames(); len(got) != 2 {
@@ -302,9 +309,9 @@ func TestCompactDefersMergedInputs(t *testing.T) {
 	}
 }
 
-// TestCompactKeepsIncompletePack: a pack still syncing is neither merged nor
+// TestCleanupKeepsIncompletePack: a pack still syncing is neither merged nor
 // deleted, and its objects do not leak into a merged pack.
-func TestCompactKeepsIncompletePack(t *testing.T) {
+func TestCleanupKeepsIncompletePack(t *testing.T) {
 	fx := newPackFixture(t, "sha1")
 	for i := range 8 {
 		fx.writePack(fmt.Sprintf("c%d", i))
@@ -326,7 +333,7 @@ func TestCompactKeepsIncompletePack(t *testing.T) {
 
 	for range 4 {
 		fx.age()
-		if err := fx.f.Compact(fx.id); err != nil {
+		if err := fx.afterPush(); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(path); err != nil {
@@ -344,35 +351,35 @@ func TestCompactKeepsIncompletePack(t *testing.T) {
 	}
 }
 
-// TestCompactVerifiesCover: a pack whose middle is not synced yet cannot
-// justify deleting a pack it covers.
-func TestCompactVerifiesCover(t *testing.T) {
+// TestCleanupVerifiesReplacement: a pack whose middle is not synced yet cannot
+// justify deleting a pack it replaces.
+func TestCleanupVerifiesReplacement(t *testing.T) {
 	fx := newPackFixture(t, "sha1")
 	fx.writePack("a")
 	first := fx.packNames()
 	if len(first) != 1 {
 		t.Fatalf("packs = %v, want one", first)
 	}
-	// A pack of everything reachable from b covers the first pack.
+	// A pack of everything reachable from b replaces the first pack.
 	if err := fx.f.WritePack(fx.g, fx.stage, fx.writeCommit("b")); err != nil {
 		t.Fatal(err)
 	}
 	names := fx.packNames()
-	cover := names[0]
-	if cover == first[0] {
-		cover = names[1]
+	newer := names[0]
+	if newer == first[0] {
+		newer = names[1]
 	}
 	before := fx.objects()
 
-	restore := flipMiddle(t, fx.f.Path("objects", "pack", cover))
+	restore := flipMiddle(t, fx.f.Path("objects", "pack", newer))
 	fx.age()
 	for range 2 {
-		if err := fx.f.Compact(fx.id); err != nil {
+		if err := fx.afterPush(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if got := fx.packNames(); !slices.Equal(got, names) {
-		t.Fatalf("packs = %v, want %v: a bad cover deleted one", got, names)
+		t.Fatalf("packs = %v, want %v: a bad pack deleted one", got, names)
 	}
 	restore()
 	if got := fx.objects(); !slices.Equal(before, got) {
@@ -380,9 +387,9 @@ func TestCompactVerifiesCover(t *testing.T) {
 	}
 }
 
-// TestCompactVerifiesDeletion: a pack whose middle is not synced yet is not
-// deleted even when another pack covers it.
-func TestCompactVerifiesDeletion(t *testing.T) {
+// TestCleanupVerifiesDeletion: a pack whose middle is not synced yet is not
+// deleted even when another pack replaces it.
+func TestCleanupVerifiesDeletion(t *testing.T) {
 	fx := newPackFixture(t, "sha1")
 	fx.writePack("a")
 	first := fx.packNames()
@@ -398,7 +405,7 @@ func TestCompactVerifiesDeletion(t *testing.T) {
 	restore := flipMiddle(t, fx.f.Path("objects", "pack", first[0]))
 	fx.age()
 	for range 2 {
-		if err := fx.f.Compact(fx.id); err != nil {
+		if err := fx.afterPush(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -411,9 +418,9 @@ func TestCompactVerifiesDeletion(t *testing.T) {
 	}
 }
 
-// TestCompactVerifiesInput: a pack whose middle is not synced yet is neither
+// TestCleanupVerifiesInput: a pack whose middle is not synced yet is neither
 // merged nor deleted.
-func TestCompactVerifiesInput(t *testing.T) {
+func TestCleanupVerifiesInput(t *testing.T) {
 	fx := newPackFixture(t, "sha1")
 	for i := range 8 {
 		fx.writePack(fmt.Sprintf("c%d", i))
@@ -424,7 +431,7 @@ func TestCompactVerifiesInput(t *testing.T) {
 	restore := flipMiddle(t, fx.f.Path("objects", "pack", names[0]))
 	fx.age()
 	for range 2 {
-		if err := fx.f.Compact(fx.id); err != nil {
+		if err := fx.afterPush(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -438,7 +445,7 @@ func TestCompactVerifiesInput(t *testing.T) {
 }
 
 // TestStorePackStampsEntryTime: a pack a failed store left staged enters the
-// store with a fresh time, so it cannot cover a deletion before it could upload.
+// store with a fresh time, so it cannot allow a deletion before it could upload.
 func TestStorePackStampsEntryTime(t *testing.T) {
 	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
 		t.Skip("permission checks do not apply to root, nor to directories on Windows")
@@ -599,7 +606,7 @@ func TestStoreWithReverseIndexes(t *testing.T) {
 	for i := range 7 {
 		fx.writePack(fmt.Sprintf("new%d", i))
 	}
-	if err := fx.f.Compact(fx.id); err != nil {
+	if err := fx.afterPush(); err != nil {
 		t.Fatal(err)
 	}
 	if got := fx.packCount(); got != 9 {
@@ -611,8 +618,8 @@ func TestStoreWithReverseIndexes(t *testing.T) {
 	fx.writeObjects(slices.Concat(garbage, fx.newObjects("kept")))
 	check(old)
 	fx.age()
-	if res, err := fx.f.DropGarbage(fx.id, garbage, time.Now(), false); err != nil || !res.WrotePack || res.DeletedPacks != 8 {
-		t.Fatalf("GC = %+v, %v; want a new pack and the eight inputs deleted", res, err)
+	if res, err := fx.f.DropGarbage(fx.id, garbage, time.Now(), false); err != nil || res.Rewritten.Count != 1 || res.Replaced.Count != 8 {
+		t.Fatalf("GC = %+v, %v; want one pack rewritten and the eight inputs deleted", res, err)
 	}
 	check()
 }
@@ -730,132 +737,6 @@ func TestPackIncomplete(t *testing.T) {
 	}
 }
 
-// packOf builds a test pack with the given 1-byte IDs.
-func packOf(name string, ids ...byte) pack {
-	return pack{name: name, ids: ids, hashLen: 1}
-}
-
-// packCoversAll reports whether larger contains every ID of smaller.
-func packCoversAll(larger, smaller pack) bool {
-	for off := 0; off+smaller.hashLen <= len(smaller.ids); off += smaller.hashLen {
-		if !larger.hasID(smaller.ids[off : off+smaller.hashLen]) {
-			return false
-		}
-	}
-	return true
-}
-
-// testCombiner builds a combiner over synthetic, all-verified packs.
-func testCombiner(packs []pack, now time.Time, garbage []byte, cutoff time.Time, confirm bool) *combiner {
-	c := &combiner{
-		now: now, cutoff: cutoff, confirm: confirm, garbage: map[string]bool{},
-		packs: slices.Clone(packs), index: map[string]int{},
-		covered: map[string]bool{}, deletable: map[string]bool{},
-		v: &verifier{ok: map[string]bool{}},
-	}
-	for _, p := range packs {
-		c.v.ok[p.name] = true
-	}
-	for _, id := range garbage {
-		c.garbage[hex.EncodeToString([]byte{id})] = true
-	}
-	c.order = slices.Clone(packs)
-	slices.SortFunc(c.order, compareRank)
-	for i, p := range c.order {
-		c.index[p.name] = i
-	}
-	return c
-}
-
-// unverifiedCombiner builds a combiner whose verifier cache starts empty.
-func unverifiedCombiner(packs []pack, now time.Time) *combiner {
-	c := &combiner{
-		now: now, packs: slices.Clone(packs), index: map[string]int{},
-		covered: map[string]bool{}, deletable: map[string]bool{},
-		v: &verifier{ok: map[string]bool{}},
-	}
-	c.order = slices.Clone(packs)
-	slices.SortFunc(c.order, compareRank)
-	for i, p := range c.order {
-		c.index[p.name] = i
-	}
-	return c
-}
-
-func TestDeletable(t *testing.T) {
-	now := time.Now()
-	at := func(p pack, mtime time.Time) pack {
-		p.mtime = mtime
-		return p
-	}
-	notOlder := []pack{
-		{name: "q1.pack", ids: []byte{1, 3, 4}, hashLen: 1, mtime: now.AddDate(-1, 0, 0)},
-		{name: "q2.pack", ids: []byte{2, 3, 5}, hashLen: 1, mtime: now.AddDate(-1, 0, 0)},
-		{name: "p.pack", ids: []byte{1, 2}, hashLen: 1, mtime: now},
-	}
-	for _, tc := range []struct {
-		name    string
-		packs   []pack
-		garbage []byte
-		confirm bool
-		wantDel []string
-		covered []string
-	}{
-		{"covered", []pack{packOf("z.pack", '1', '2', '3'), packOf("a.pack", '1', '2'), packOf("b.pack", '4')},
-			nil, false, []string{"a.pack"}, []string{"a.pack"}},
-		{"equal sets", []pack{packOf("a.pack", '1'), packOf("b.pack", '1')},
-			nil, false, []string{"b.pack"}, []string{"b.pack"}},
-		{"ties by name", []pack{packOf("b.pack", '9'), packOf("a.pack", '9'), packOf("c.pack", '2')},
-			nil, false, []string{"b.pack"}, []string{"b.pack"}},
-		{"empty pack", []pack{packOf("a.pack", '1'), packOf("b.pack")},
-			nil, false, []string{"b.pack"}, []string{"b.pack"}},
-		{"only empty pack", []pack{packOf("b.pack")},
-			nil, false, []string{"b.pack"}, []string{"b.pack"}},
-		{"per-object covers", []pack{
-			at(packOf("a.pack", '1', '3'), now.Add(-packExpire)),
-			at(packOf("b.pack", '2', '4'), now.Add(-packExpire)),
-			packOf("t.pack", '1', '2'),
-		}, nil, false, []string{"t.pack"}, []string{"t.pack"}},
-		{"young cover", []pack{at(packOf("z.pack", '1', '2'), now), packOf("a.pack", '1')},
-			nil, false, nil, []string{"a.pack"}},
-		{"future cover", []pack{at(packOf("z.pack", '1', '2'), now.Add(time.Hour)), packOf("a.pack", '1')},
-			nil, false, nil, []string{"a.pack"}},
-		{"barely old cover", []pack{at(packOf("z.pack", '1', '2'), now.Add(-packExpire)), packOf("a.pack", '1')},
-			nil, false, []string{"a.pack"}, []string{"a.pack"}},
-		{"young first cover", []pack{
-			at(packOf("z.pack", '1', '2', '3'), now), packOf("y.pack", '1', '2'), packOf("a.pack", '1'),
-		}, nil, false, []string{"a.pack"}, []string{"a.pack", "y.pack"}},
-		{"not older", notOlder, nil, false, nil, nil},
-		{"not older garbage", notOlder, []byte{4}, false, nil, nil},
-		{"not older confirm", notOlder, nil, true, nil, nil},
-		{"not older garbage confirm", notOlder, []byte{4}, true, nil, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := testCombiner(tc.packs, now, tc.garbage, now.AddDate(0, 0, -14), tc.confirm)
-			var gotDel, gotCovered []string
-			for _, p := range tc.packs {
-				if c.isCovered(p) {
-					gotCovered = append(gotCovered, p.name)
-				}
-				if c.isDeletable(p) {
-					gotDel = append(gotDel, p.name)
-				}
-			}
-			if !equalSets(gotDel, tc.wantDel) {
-				t.Fatalf("deletable = %v, want %v", gotDel, tc.wantDel)
-			}
-			if !equalSets(gotCovered, tc.covered) {
-				t.Fatalf("covered = %v, want %v", gotCovered, tc.covered)
-			}
-		})
-	}
-}
-
-// equalSets reports whether a and b hold the same strings.
-func equalSets(a, b []string) bool {
-	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
-}
-
 func TestTier(t *testing.T) {
 	for _, tc := range []struct {
 		size int64
@@ -866,332 +747,5 @@ func TestTier(t *testing.T) {
 		if got := tier(tc.size); got != tc.want {
 			t.Errorf("tier(%d) = %d, want %d", tc.size, got, tc.want)
 		}
-	}
-}
-
-// TestPendingReadyAt: readyAt uses raw mtimes and ignores covers older by raw
-// time, even when their effective age is now.
-func TestPendingReadyAt(t *testing.T) {
-	now := time.Now()
-	p := pack{name: "p.pack", ids: []byte{1}, hashLen: 1, mtime: now.Add(-48 * time.Hour)}
-	q := pack{name: "q.pack", ids: []byte{1, 2}, hashLen: 1, mtime: now.Add(24 * time.Hour)}
-	c := testCombiner([]pack{q, p}, now, nil, time.Time{}, false)
-	if !c.isCovered(p) {
-		t.Fatal("p is not covered by its future cover")
-	}
-	at, ok := c.readyAt(p)
-	if !ok || !at.Equal(q.mtime.Add(packExpire)) {
-		t.Fatalf("readyAt = %v, %v; want %v", at, ok, q.mtime.Add(packExpire))
-	}
-	p.mtime = now.Add(48 * time.Hour)
-	q.mtime = now.Add(time.Hour)
-	c = testCombiner([]pack{q, p}, now, nil, time.Time{}, false)
-	if !c.isCovered(p) {
-		t.Fatal("future p is not covered")
-	}
-	if at, ok := c.readyAt(p); ok {
-		t.Fatalf("readyAt = %v, want no raw-time cover", at)
-	}
-}
-
-func TestTierInputs(t *testing.T) {
-	// packs builds n packs called prefix-i with the given size.
-	packs := func(prefix string, n int, size int64) []pack {
-		var ps []pack
-		for i := range n {
-			ps = append(ps, pack{name: fmt.Sprintf("%s-%d", prefix, i), hashLen: 1, size: size})
-		}
-		return ps
-	}
-	for _, tc := range []struct {
-		name     string
-		packs    []pack
-		wantTier int // -1 for no merge
-		want     int
-	}{
-		{"too few", packs("small", 7, 10), -1, 0},
-		{"exactly eight", packs("small", 8, 10), 1, 8},
-		{"lowest qualifying", append(packs("small", 8, 10), packs("big", 8, 1000)...), 1, 8},
-		{"skip too small", append(packs("small", 7, 10), packs("mid", 8, 100)...), 2, 8},
-		{"one tier only", append(append(packs("small", 8, 10), packs("mid", 8, 100)...), packs("big", 8, 1000)...), 1, 8},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := testCombiner(tc.packs, time.Now(), nil, time.Time{}, false).tierInputs(tc.packs)
-			if len(got) != tc.want {
-				t.Fatalf("tierInputs merged %d packs, want %d", len(got), tc.want)
-			}
-			for _, p := range got {
-				if tier(p.size) != tc.wantTier {
-					t.Fatalf("merged tier %d, want %d", tier(p.size), tc.wantTier)
-				}
-			}
-		})
-	}
-}
-
-// packName returns the i-th deterministic pack name.
-func packName(i int) string { return fmt.Sprintf("pack-%040d.pack", i) }
-
-// TestDeletableKeepsEveryObject applies the deletions of several stale machine
-// snapshots and checks that no object kept by every run is gone. Runs mix
-// garbage and Compact, confirmation, random ages and future mtimes.
-func TestDeletableKeepsEveryObject(t *testing.T) {
-	now := time.Now()
-	var totalDeleted int
-	for seed := range uint64(50) {
-		rng := rand.New(rand.NewPCG(seed, seed))
-		universe := 1 + rng.IntN(24)
-		var packs []pack
-		for range 1 + rng.IntN(6) {
-			var ids []byte
-			for o := range universe {
-				if rng.IntN(3) == 0 {
-					ids = append(ids, byte(o))
-				}
-			}
-			packs = append(packs, pack{name: packName(len(packs)), ids: ids, hashLen: 1})
-		}
-		// A merge unions random existing packs; concurrent merges write the
-		// same set under different names.
-		for range rng.IntN(6) {
-			seen := map[byte]bool{}
-			var ids []byte
-			for _, j := range rng.Perm(len(packs))[:min(len(packs), 1+rng.IntN(3))] {
-				for _, id := range packs[j].ids {
-					if !seen[id] {
-						seen[id] = true
-						ids = append(ids, id)
-					}
-				}
-			}
-			slices.Sort(ids)
-			packs = append(packs, pack{name: packName(len(packs)), ids: ids, hashLen: 1})
-		}
-		// A duplicate pair whose objects no other pack holds: deleting both
-		// would lose them.
-		unique := []byte{200, 201}
-		n := len(packs)
-		packs = append(packs,
-			pack{name: packName(n), ids: slices.Clone(unique), hashLen: 1},
-			pack{name: packName(n + 1), ids: slices.Clone(unique), hashLen: 1})
-
-		protected := map[byte]bool{}
-		for _, p := range packs {
-			for _, id := range p.ids {
-				protected[id] = true
-			}
-		}
-		deleted := map[string]bool{}
-		mustGo := map[string]bool{}
-		for machine := range 1 + rng.IntN(4) {
-			var garbage []byte
-			var garbageSet map[byte]bool
-			if rng.IntN(2) == 0 {
-				garbageSet = map[byte]bool{}
-				for o := range universe {
-					if rng.IntN(3) == 0 {
-						garbage = append(garbage, byte(o))
-						garbageSet[byte(o)] = true
-						delete(protected, byte(o))
-					}
-				}
-			}
-			cutoff := now.Add(-time.Duration(rng.IntN(72)) * time.Hour)
-			if rng.IntN(4) == 0 {
-				cutoff = now.Add(time.Duration(rng.IntN(24)) * time.Hour)
-			}
-			confirm := rng.IntN(2) == 0
-			var snapshot []pack
-			for _, p := range packs {
-				if machine == 0 || rng.IntN(3) > 0 {
-					switch {
-					case rng.IntN(5) == 0:
-						p.mtime = now.Add(time.Duration(1+rng.IntN(48)) * time.Hour)
-					case rng.IntN(3) == 0:
-						p.mtime = now
-					default:
-						p.mtime = now.AddDate(-1, 0, 0).Add(time.Duration(rng.IntN(48)) * time.Hour)
-					}
-					snapshot = append(snapshot, p)
-				}
-			}
-			c := testCombiner(snapshot, now, garbage, cutoff, confirm)
-			for _, p := range snapshot {
-				if c.isDeletable(p) {
-					deleted[p.name] = true
-				}
-				if garbageSet != nil && c.effTime(p).Before(cutoff) {
-					only := len(p.ids) > 0
-					for _, id := range p.ids {
-						if !garbageSet[id] {
-							only = false
-							break
-						}
-					}
-					if only {
-						mustGo[p.name] = true
-					}
-				}
-			}
-		}
-		totalDeleted += len(deleted)
-		for name := range mustGo {
-			if !deleted[name] {
-				t.Fatalf("seed %d: old garbage-only pack %s survived", seed, name)
-			}
-		}
-		remaining := map[byte]bool{}
-		for _, p := range packs {
-			if !deleted[p.name] {
-				for _, id := range p.ids {
-					remaining[id] = true
-				}
-			}
-		}
-		for id := range protected {
-			if !remaining[id] {
-				t.Fatalf("seed %d: protected object %d was deleted from every pack", seed, id)
-			}
-		}
-	}
-	if totalDeleted == 0 {
-		t.Fatal("the generator produced no deletions")
-	}
-}
-
-// TestPackGeneration: a pack's generation is its longest prefix of markers.
-func TestPackGeneration(t *testing.T) {
-	for _, format := range []string{"sha1", "sha256"} {
-		newHash := newHashForTest(t, format)
-		for _, tc := range []struct {
-			name string
-			gens []int
-			want int
-		}{
-			{"none", nil, 0},
-			{"1 to 3", []int{1, 2, 3}, 3},
-			{"gap", []int{1, 2, 4}, 2},
-			{"no one", []int{2, 3}, 0},
-		} {
-			t.Run(format+"/"+tc.name, func(t *testing.T) {
-				fx := newPackFixture(t, format)
-				if tc.gens == nil {
-					fx.writePack("x")
-				} else {
-					var ids []string
-					for _, n := range tc.gens {
-						content := markerContent(n)
-						id, err := fx.g.Pipe(content, "hash-object", "-w", "--stdin")
-						if err != nil {
-							t.Fatal(err)
-						}
-						if want := fmt.Sprintf("%x", markerID(n, newHash)); id != want {
-							t.Fatalf("marker %d = %s, want %s", n, id, want)
-						}
-						ids = append(ids, id)
-					}
-					fx.writeObjects(ids)
-				}
-				packs, err := fx.f.completePacks()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(packs) != 1 || packs[0].gen != tc.want {
-					t.Fatalf("packs = %+v, want one with generation %d", packs, tc.want)
-				}
-			})
-		}
-	}
-}
-
-// TestCompareRankGeneration: generation comes before object count.
-func TestCompareRankGeneration(t *testing.T) {
-	a := packOf("a.pack", '1', '2')
-	a.gen = 1
-	b := packOf("b.pack", '1', '2', '3')
-	b.gen = 2
-	if compareRank(b, a) >= 0 {
-		t.Fatal("higher generation did not rank first")
-	}
-	c := packOf("c.pack", '4')
-	c.gen = 0
-	if compareRank(a, c) >= 0 {
-		t.Fatal("generation lost to object count")
-	}
-	one := packOf("one.pack", '8')
-	one.gen = 1
-	many := packOf("many.pack", '5', '6', '7')
-	many.gen = 0
-	if compareRank(one, many) >= 0 {
-		t.Fatal("a higher generation lost to a larger count")
-	}
-	// Within one generation, count and name still decide.
-	d := packOf("d.pack", '5', '6', '7')
-	d.gen = 1
-	if compareRank(d, a) >= 0 {
-		t.Fatal("object count did not break a generation tie")
-	}
-	if compareRank(a, a) != 0 {
-		t.Fatal("a pack does not rank equal to itself")
-	}
-}
-
-// TestCompareRankFullCovers: when one pack holds all objects of another, it
-// holds its markers too, so the generation never makes it rank later.
-func TestCompareRankFullCovers(t *testing.T) {
-	rng := rand.New(rand.NewPCG(1, 2))
-	for range 100 {
-		gen := rng.IntN(4)
-		var small []byte
-		for n := 1; n <= gen; n++ {
-			small = append(small, byte(n))
-		}
-		for o := range 8 {
-			if rng.IntN(2) == 0 {
-				small = append(small, byte(100+o))
-			}
-		}
-		slices.Sort(small)
-		large := slices.Clone(small)
-		for o := range 8 {
-			if rng.IntN(2) == 0 {
-				large = append(large, byte(100+o))
-			}
-		}
-		slices.Sort(large)
-		large = slices.Compact(large)
-		a := pack{name: "a", ids: large, hashLen: 1, gen: gen + rng.IntN(2)}
-		b := pack{name: "b", ids: small, hashLen: 1, gen: gen}
-		if !packCoversAll(a, b) {
-			continue
-		}
-		if compareRank(a, b) >= 0 {
-			t.Fatalf("cover %v ranks no earlier than %v", a, b)
-		}
-	}
-}
-
-// TestCombineVerifiesLazily: no input tier and no deletion means no pack content
-// is hashed.
-func TestCombineVerifiesLazily(t *testing.T) {
-	now := time.Now()
-	var packs []pack
-	for i := range 7 {
-		packs = append(packs, pack{name: fmt.Sprintf("p%d.pack", i), ids: []byte{byte(i)}, hashLen: 1, size: 10})
-	}
-	c := unverifiedCombiner(packs, now)
-	if got := c.tierInputs(packs); got != nil {
-		t.Fatalf("tierInputs = %v, want none", got)
-	}
-	if len(c.v.ok) != 0 {
-		t.Fatalf("verified %d packs below the tier threshold", len(c.v.ok))
-	}
-	p := pack{name: "x.pack", ids: []byte{1}, hashLen: 1}
-	c = unverifiedCombiner([]pack{p}, now)
-	if c.isDeletable(p) {
-		t.Fatal("an uncovered pack is deletable")
-	}
-	if _, seen := c.v.ok[p.name]; seen {
-		t.Fatal("verified a pack that has no cover")
 	}
 }

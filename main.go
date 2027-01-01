@@ -21,7 +21,8 @@ const minGitMajor, minGitMinor = 2, 43
 const help = `usage: git-remote-syncfolder <remote> <path>
    or: git-remote-syncfolder --status [<remote>]
    or: git-remote-syncfolder --log [<remote>] [<git log options>]
-   or: git-remote-syncfolder --gc [--expire=<time>] [--confirm-uploads-done] [<remote>]
+   or: git-remote-syncfolder --gc [--expire=<time>] [--dry-run] [<remote>]
+   or: git-remote-syncfolder --cleanup-assume-uploads-done [--dry-run] [<remote>]
    or: git-remote-syncfolder --version
    or: git-remote-syncfolder --help
 
@@ -38,10 +39,16 @@ Inspect, in a checkout, as of its last fetch or push; changes nothing
     --log                     show the pushes of all checkouts with git log, newest first
 
 Garbage collection, in a checkout
-    --gc                      delete objects that no branch or tag needs any more
+    --gc                      delete content that no branch or tag needs any more
     --expire=<time>           only what became unneeded before <time> (default: 2.weeks.ago)
-    --confirm-uploads-done    skip the one-day wait once this machine's packs have uploaded
+    --dry-run                 only show what it would do
     <time> format: https://git-scm.com/docs/git-gc#Documentation/git-gc.txt-gcpruneExpire
+
+Manual cleanup, in a checkout; the automatic one after each push and --gc waits one day
+    --cleanup-assume-uploads-done
+                              delete redundant packs now, without the one-day wait; only run
+                              this if you are sure that all files have uploaded
+    --dry-run                 only show what it would do
 
 Settings, with git config
     syncfolder.automerge      show diverged branches merged if they do not conflict (default: false)
@@ -72,7 +79,7 @@ func main() {
 		}
 		fmt.Print(help)
 		return
-	case "--status", "--log", "--gc":
+	case "--status", "--log", "--gc", "--cleanup-assume-uploads-done":
 	default:
 		// Git's call; a remote name may start with "-".
 		if len(args) != 2 {
@@ -88,6 +95,8 @@ func main() {
 		err = helper.Status(args[1:])
 	case "--gc":
 		err = helper.GC(args[1:])
+	case "--cleanup-assume-uploads-done":
+		err = helper.CleanupAssumeUploadsDone(args[1:])
 	case "--log":
 		// git log has reported its own failure.
 		var exit *exec.ExitError

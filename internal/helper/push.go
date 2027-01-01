@@ -258,13 +258,29 @@ func change(changes map[eventlog.RefName]*eventlog.Change, ref eventlog.RefName)
 	return changes[ref]
 }
 
+// describe prints report in a verbose session.
+func (h *helper) describe(report folder.Report) {
+	if h.verbose {
+		for _, line := range reportLines(report, false) {
+			h.warn("%s", line)
+		}
+	}
+}
+
 // record writes the accepted event with its view post and refreshes the cache.
 func (h *helper) record(c git.Repo, format string, ev eventlog.Event, post eventlog.View) error {
 	if err := h.write(c, format, ev, post); err != nil {
 		return err
 	}
-	if err := h.f.Compact(h.self); err != nil {
-		h.warn("push recorded, but combining packs failed: %v", err)
+	if report, err := h.f.MergePacks(h.self); err != nil {
+		h.warn("push recorded, but merging small packs failed: %v", err)
+	} else {
+		h.describe(report)
+	}
+	if report, err := h.f.Cleanup(false, false); err != nil {
+		h.warn("push recorded, but the cleanup failed: %v", err)
+	} else {
+		h.describe(report)
 	}
 	if err := folder.Repack(h.f.Repo(h.self)); err != nil {
 		h.warn("push recorded, but repacking the checkout failed: %v", err)

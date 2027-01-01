@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -324,28 +325,94 @@ func RemoveLocks(dir string) error {
 // staging the files in dir; g must reach all objects. An empty pack, as a
 // delete push has, is dropped.
 func (f Folder) WritePack(g git.Repo, dir, revs string) error {
-	_, err := f.writePack(g, dir, revs, "--revs")
+	_, err := f.writePack(g, dir, revs, nil, "--revs")
 	return err
 }
 
 // WriteObjects packs the listed object IDs, one per line, like WritePack.
 func (f Folder) WriteObjects(g git.Repo, dir, ids string) error {
-	_, err := f.writePack(g, dir, ids)
+	_, err := f.writePack(g, dir, ids, nil)
 	return err
 }
 
 // writePack runs pack-objects with input and extra options, then stores the
-// pack; it returns the pack's hash.
-func (f Folder) writePack(g git.Repo, dir, input string, options ...string) (string, error) {
+// pack; it returns the pack's hash. If the pack replaces others, input lists
+// object IDs. A pack with a name that another one already replaces, as of a
+// repeated push after --gc, gets a new one by replacing that name itself.
+func (f Folder) writePack(g git.Repo, dir, input string, replaces []string, options ...string) (string, error) {
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return "", err
 	}
-	args := append([]string{"-c", noReverseIndex, "pack-objects", "-q"}, options...)
-	hash, err := g.Pipe(input, append(args, filepath.Join(dir, "pack"))...)
+	packs, err := f.completePacks()
 	if err != nil {
 		return "", err
 	}
-	return hash, f.storePack(dir, hash)
+	hashLen, newHash, err := hashFormat(f.Format())
+	if err != nil {
+		return "", err
+	}
+	for {
+		hash, err := packObjects(g, dir, input, replaces, options)
+		if err != nil {
+			return "", err
+		}
+		marker := markerID("pack-"+hash, newHash)
+		if !slices.ContainsFunc(packs, func(p pack) bool { return p.hasID(marker) }) {
+			return hash, f.storePack(dir, hash)
+		}
+		staged := filepath.Join(dir, "pack-"+hash)
+		data, err := os.ReadFile(staged + ".idx")
+		if err != nil {
+			return "", err
+		}
+		index, err := parsePackIndex(data, hashLen, newHash)
+		if err != nil {
+			return "", err
+		}
+		var ids strings.Builder
+		for id := range (pack{ids: index.ids, hashLen: hashLen}).each() {
+			fmt.Fprintf(&ids, "%x\n", id)
+		}
+		if err := errors.Join(remove(staged+".pack"), remove(staged+".idx")); err != nil {
+			return "", err
+		}
+		input, options, replaces = ids.String(), nil, append(slices.Clone(replaces), "pack-"+hash)
+	}
+}
+
+// packObjects writes a pack of input to dir, with a marker for each name in
+// replaces, and returns its hash. The markers reach no repo's own objects.
+func packObjects(g git.Repo, dir, input string, replaces, options []string) (string, error) {
+	if len(replaces) > 0 {
+		tmp, err := os.MkdirTemp("", "git-remote-syncfolder-markers-")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(tmp)
+		for _, name := range replaces {
+			id, err := g.With("GIT_OBJECT_DIRECTORY="+tmp).Pipe(markerContent(name), "hash-object", "-w", "--stdin")
+			if err != nil {
+				return "", err
+			}
+			input += id + "\n"
+		}
+		alternates := tmp
+		if old := g.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES"); old != "" {
+			alternates += string(os.PathListSeparator) + old
+		}
+		g = g.With("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + alternates)
+	}
+	args := append([]string{"-c", noReverseIndex, "pack-objects", "-q"}, options...)
+	return g.Pipe(input, append(args, filepath.Join(dir, "pack"))...)
+}
+
+// setPackTime raises a stored pack's time to at; a mount may refuse it.
+func (f Folder) setPackTime(hash string, at time.Time) {
+	name := f.Path("objects", "pack", "pack-"+hash+".pack")
+	info, err := os.Stat(name)
+	if err == nil && info.ModTime().Before(at) {
+		_ = os.Chtimes(name, at, at)
+	}
 }
 
 // storePack moves a staged pack into the store, the index last. An existing

@@ -2232,8 +2232,11 @@ func TestOptionVerbosity(t *testing.T) {
 	if got := h.option("verbosity 0"); got != "ok" || !h.quiet {
 		t.Fatalf("option verbosity 0 = %q, quiet = %v", got, h.quiet)
 	}
-	if got := h.option("verbosity 1"); got != "ok" || h.quiet {
+	if got := h.option("verbosity 1"); got != "ok" || h.quiet || h.verbose {
 		t.Fatalf("option verbosity 1 = %q, quiet = %v", got, h.quiet)
+	}
+	if got := h.option("verbosity 2"); got != "ok" || h.quiet || !h.verbose {
+		t.Fatalf("option verbosity 2 = %q, verbose = %v", got, h.verbose)
 	}
 	if got := h.option("verbosity x"); got != "unsupported" {
 		t.Fatalf("option verbosity x = %q", got)

@@ -128,7 +128,8 @@ func TestAutomerge(t *testing.T) {
 				t.Fatalf("view without automerge: %v", plain)
 			}
 
-			w.direct(a, "--gc", "--expire=now", "--confirm-uploads-done")
+			w.direct(a, "--gc", "--expire=now")
+			w.direct(a, "--cleanup-assume-uploads-done")
 			if got := w.direct(a, "--status"); !strings.Contains(got, "merges diverged pushes") {
 				t.Fatalf("status after gc:\n%s", got)
 			}

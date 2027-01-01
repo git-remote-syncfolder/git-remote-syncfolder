@@ -41,6 +41,7 @@ type helper struct {
 	merge      bool // syncfolder.automerge is set
 	dryRun     bool
 	quiet      bool // verbosity 0: no informational conflict block
+	verbose    bool // verbosity 2 or more: report the merge and cleanup after a push
 }
 
 // Run serves one remote-helper session on stdin and stdout, as Git starts it.
@@ -106,20 +107,25 @@ func orStderr(w io.Writer) io.Writer {
 	return w
 }
 
+// sizeText returns size in kB or MB.
+func sizeText(size int64) string {
+	if size < 999_950 {
+		return fmt.Sprintf("%.1f kB", float64(size)/1e3)
+	}
+	return fmt.Sprintf("%.1f MB", float64(size)/1e6)
+}
+
 // waitingFor announces on w, or on stderr if w is nil, that Resolve waits for
 // the sync tool to download online-only files under root.
 func waitingFor(w io.Writer, root string) func(files int, size int64) {
 	return func(files int, size int64) {
 		what := "online-only folders"
 		if files > 0 {
-			noun, amount := "files", fmt.Sprintf("%.1f MB", float64(size)/1e6)
+			noun := "files"
 			if files == 1 {
 				noun = "file"
 			}
-			if size < 999_950 {
-				amount = fmt.Sprintf("%.1f kB", float64(size)/1e3)
-			}
-			what = fmt.Sprintf("%d online-only %s (%s)", files, noun, amount)
+			what = fmt.Sprintf("%d online-only %s (%s)", files, noun, sizeText(size))
 		}
 		warnTo(w, "waiting for the sync tool to download %s in %s; if you are offline, press Ctrl-C; making the folder available offline avoids this wait",
 			what, root)
@@ -364,7 +370,7 @@ func (h *helper) option(arg string) string {
 		return "ok"
 	case "verbosity":
 		if n, err := strconv.Atoi(value); err == nil {
-			h.quiet = n == 0
+			h.quiet, h.verbose = n == 0, n > 1
 			return "ok"
 		}
 	}

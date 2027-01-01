@@ -48,8 +48,10 @@ Git calls it for `syncfolder::{path}` remote URLs.
 It gives each checkout its own push log. Even when two machines
 push to `main`, they write separate files. The helper reads both logs to decide what Git sees.
 
-When pushes diverge, the newest push keeps the branch name.
-The others appear as `sync-conflict/{short checkout ID}/{branch}`.
+What happens if your push conflicts with an earlier one? If the earlier push has already synced to your
+machine, yours is rejected, as on a server. Otherwise, both are kept: the newest push keeps the branch name,
+and the other appears as `sync-conflict/{short checkout ID}/{branch}`.
+
 If a log arrives before its objects, the helper keeps the last complete version until they arrive.
 
 ![A laptop and a desktop both push to main before the folder syncs. Pushing a merge clears the conflict branch and keeps both changes on main.](docs/two-pushes.gif)
@@ -72,7 +74,8 @@ To clone the repository on another machine, once the folder has synced:
 
     git clone syncfolder::~/sync/project
 
-Then use Git as usual: `git fetch`, `git pull` and `git push`.
+Then use Git as usual: `git fetch`, `git pull` and `git push`. A few things, such as conflicting pushes,
+[differ from a regular Git remote](#differences-from-a-regular-git-remote).
 
 ### Direct commands
 
@@ -87,6 +90,12 @@ If the checkout has no unique syncfolder remote, name it explicitly.
     git-remote-syncfolder --help
 
 Shows a summary of all commands.
+
+#### Version
+
+    git-remote-syncfolder --version
+
+Shows the installed version.
 
 #### Status
 
@@ -104,19 +113,19 @@ on. It shows the state of the last fetch or push and changes nothing.
 
 #### Garbage collection
 
-    git-remote-syncfolder --gc [--expire={time}] [--confirm-uploads-done] [{remote}]
+    git-remote-syncfolder --gc [--expire={time}] [--dry-run] [{remote}]
 
-Deletes objects that no branch or tag needs any more, such as a large file that was force-pushed
-away. Only what became unneeded before `{time}` is deleted; the default is `2.weeks.ago` ([Git's
-date format](https://git-scm.com/docs/git-gc#Documentation/git-gc.txt-gcpruneExpire), as in `git prune`).
-A checkout offline for longer keeps its data locally, and its next push restores what it still needs.
+Deletes content that no branch or tag has needed since `{time}`, such as a large file you force-pushed
+away. The default is `2.weeks.ago`
+([date format](https://git-scm.com/docs/git-gc#Documentation/git-gc.txt-gcpruneExpire)).
+`--dry-run` only shows what it would do.
 
-A pack older than `{time}` holding only garbage goes at once. A pack whose needed objects GC moves
-into a new pack goes only after the [one-day wait](#one-day-wait-before-deleting-redundant-packs),
-so GC may need a second run a day later; the first run says when.
+#### Manual cleanup
 
-To skip the wait, run `--gc --confirm-uploads-done` once the sync tool has uploaded this machine's
-packs.
+    git-remote-syncfolder --cleanup-assume-uploads-done [--dry-run] [{remote}]
+
+Runs the [cleanup](#cleanup) now. Only run this command if you are sure that all files have uploaded, as
+it skips the one-day wait. `--dry-run` only shows what it would do.
 
 ### Configuration
 
@@ -141,11 +150,6 @@ do tags and pushes based on commits that a force push or a deletion dropped.
 - **Control merging with `.gitattributes`:** for example, `*.json -merge` keeps concurrent changes to
   a JSON file apart. The newer push's version of `.gitattributes` applies. Custom merge drivers are
   not run; Git merges such files as text.
-
-## Requirements
-
-- macOS, Linux or Windows.
-- Git 2.43 or newer; on Windows, [Git for Windows](https://gitforwindows.org/).
 
 ## Differences from a regular Git remote
 
@@ -180,13 +184,20 @@ downloads them and says so. If the sync tool cannot download them, as offline, t
 a message, or hangs until you press Ctrl-C, depending on the sync tool. Some sync tools do not mark
 online-only files; these look empty and count as not synced yet.
 
-### One-day wait before deleting redundant packs
+### Cleanup
 
-A push or `--gc` may merge packs into a new one. A later push or `--gc` deletes the merged packs once
-the new one is a day old, uploaded or not. The day lets the sync tool upload it before the deletions sync.
-If the machine that wrote it is lost before uploading it, a push from a checkout that has the objects
-restores them.
-`--gc --confirm-uploads-done` skips the wait.
+Git stores content in files called packs. A pack is redundant if a newer one holds everything in it that
+is still needed. This happens when a push merges small packs, or when `--gc` copies needed content out of
+a pack. Cleanup deletes redundant packs. It never loses needed content.
+
+| Cleanup | Runs | Deletes redundant packs |
+| --- | --- | --- |
+| **automatic** | after each push and `--gc` | once the newer pack is a day old |
+| **manual** | `--cleanup-assume-uploads-done` | at once |
+
+The day gives the sync tool time to upload the newer pack first. It is a heuristic, because there is no
+generic way to know whether a file has uploaded. If a machine is lost before the upload, push from a
+checkout that has the content.
 
 For details, see [Design](docs/design.md).
 
@@ -208,12 +219,7 @@ After `--gc`, an older checkout repo may name objects that are gone, so clone th
 
 ## Related work
 
-| Project | How it works | What `git-remote-syncfolder` does differently |
-| --- | --- | --- |
-| [git-remote-bundlestore](https://github.com/joevalleyfield/git-remote-bundlestore) | Stores **Git bundles** and a push journal in a synced folder. Major compaction creates a self-contained bundle you can clone with Git. | Each push updates a [recovery snapshot](#recovery) you can clone with plain Git. During partial sync, fetch uses the last complete logs instead of asking you to retry. |
-| [git-remote-dropbox](https://github.com/anishathalye/git-remote-dropbox) | Uses the Dropbox API directly, bypassing the desktop sync client. | You can use any folder sync tool, push offline and let the folder sync when you reconnect. |
-| [git-remote-rclone](https://github.com/datalad/git-remote-rclone) | Uses rclone to transfer a compressed archive of a bare repository. | New objects go into separate packs, so the sync tool can upload small changes without resending the whole repository. |
-| [repocapsule](https://github.com/ertug/repocapsule) | Runs a local Git server that clients reach through regular `http://` remote URLs. It stores each repository as one **encrypted Git bundle** in a synced folder. | No server to run. New objects go into separate packs instead of rewriting the whole repository on each push. Diverged pushes become conflict branches and don't block fetch or push. No built-in encryption. |
+See how similar projects differ in [Related work](docs/related-work.md).
 
 ## Contributing
 

@@ -3,7 +3,6 @@ package e2e_test
 import (
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,39 +39,10 @@ func (w *world) mustGC(m *machine, args ...string) string {
 	return out
 }
 
-// hashObject returns the object ID of content in dir's object format.
-func (w *world) hashObject(dir, content string) string {
+// mustCleanup runs the cleanup without its one-day wait in m's checkout.
+func (w *world) mustCleanup(m *machine, args ...string) string {
 	w.t.Helper()
-	cmd := exec.Command("git", "hash-object", "--stdin")
-	cmd.Dir = dir
-	cmd.Env = w.env
-	cmd.Stdin = strings.NewReader(content)
-	out, err := cmd.Output()
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// checkoutHasObject reports whether a checkout repo's own objects hold oid,
-// ignoring its alternates to the store.
-func (w *world) checkoutHasObject(repo, oid string) bool {
-	w.t.Helper()
-	if _, err := os.Stat(filepath.Join(repo, "objects", oid[:2], oid[2:])); err == nil {
-		return true
-	}
-	idxs, err := filepath.Glob(filepath.Join(repo, "objects", "pack", "*.idx"))
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	for _, idx := range idxs {
-		for line := range strings.Lines(w.git("", "--git-dir="+repo, "verify-pack", "-v", idx)) {
-			if f := strings.Fields(line); len(f) > 1 && f[0] == oid {
-				return true
-			}
-		}
-	}
-	return false
+	return w.direct(m, append([]string{"--cleanup-assume-uploads-done"}, args...)...)
 }
 
 // orphanCommit replaces a's history with a root commit holding files.
@@ -88,9 +58,9 @@ func (w *world) orphanCommit(m *machine, branch string, files map[string]string)
 	return w.revParse(m.work, "HEAD")
 }
 
-// TestGCTwoRuns: the first run writes a new cover pack and says when a later
-// run may delete the old one; once aged, the second run frees the blob.
-func TestGCTwoRuns(t *testing.T) {
+// TestGCThenPush: --gc copies what is needed into a new pack and marks the old
+// one; the cleanup after a push a day later deletes that, with the blob.
+func TestGCThenPush(t *testing.T) {
 	for _, format := range []objFormat{sha1, sha256} {
 		t.Run(string(format), func(t *testing.T) {
 			t.Parallel()
@@ -109,7 +79,7 @@ func TestGCTwoRuns(t *testing.T) {
 			time.Sleep(1100 * time.Millisecond)
 
 			out := w.mustGC(b, "--expire=now")
-			for _, want := range []string{"wrote a new pack", "a later run can delete 1 pack(s)"} {
+			for _, want := range []string{"dropped ", `main  "big"`, "rewrote  1 pack, ", "marked   1 pack, "} {
 				if !strings.Contains(out, want) {
 					t.Fatalf("first gc output missing %q:\n%s", want, out)
 				}
@@ -117,30 +87,22 @@ func TestGCTwoRuns(t *testing.T) {
 			if !w.storeHas(b, b.folder, blob) {
 				t.Fatal("first run deleted the blob")
 			}
-			marker := w.hashObject(b.work, "git-remote-syncfolder generation 1\n")
-			if !w.storeHas(b, b.folder, marker) {
-				t.Fatal("the new pack has no generation marker")
-			}
-			if w.checkoutHasObject(dataPath(t, b.folder, w.id(b)+".git"), marker) {
-				t.Fatal("the marker reached the synced checkout repo's objects")
-			}
-			// A run before the new pack ages deletes nothing and writes no
-			// second cover.
-			out = w.mustGC(b, "--expire=now")
-			if strings.Contains(out, "wrote a new pack") || strings.Contains(out, "deleted") {
-				t.Fatalf("unaged rerun changed packs:\n%s", out)
+			if out = w.mustGC(b, "--expire=now"); out != "nothing to do\n" {
+				t.Fatalf("second gc output:\n%s", out)
 			}
 
 			ageStore(t, b.folder)
-			out = w.mustGC(b, "--expire=now")
-			if !strings.Contains(out, "deleted 1 pack(s)") {
-				t.Fatalf("second gc output:\n%s", out)
+			if out := w.git(b.work, "push", "-v", "origin", x+":refs/heads/later"); !strings.Contains(out, "deleted  1 pack, ") {
+				t.Fatalf("push -v output:\n%s", out)
 			}
 			if w.storeHas(b, b.folder, blob) {
-				t.Fatal("the blob survived the second run")
+				t.Fatal("the blob survived the push")
 			}
 			if !w.storeHas(b, b.folder, x) {
 				t.Fatal("the kept commit was deleted")
+			}
+			if out := w.mustGC(b, "--expire=now"); out != "nothing to do\n" {
+				t.Fatalf("gc after the cleanup:\n%s", out)
 			}
 
 			c := w.machine("c")
@@ -169,7 +131,7 @@ func TestGCDefaultExpiryKeepsRecentGarbage(t *testing.T) {
 
 	for _, args := range [][]string{{}, {"--expire=1.hour.ago"}} {
 		out := w.mustGC(a, args...)
-		if !strings.Contains(out, "nothing to delete") {
+		if !strings.Contains(out, "nothing to do") {
 			t.Fatalf("gc %v:\n%s", args, out)
 		}
 		if !w.storeHas(a, a.folder, blob) {
@@ -224,7 +186,7 @@ func TestGCRefusesUnreadablePeer(t *testing.T) {
 	line := x + " refs/heads/"
 	for _, content := range []string{"deadb", "# pack-refs with: peeled fully-peeled sorted \n" + line + "a\ndeadb\n" + line + "c\n"} {
 		w.write(packed, content)
-		out, err := w.gc(b, "--expire=now", "--confirm-uploads-done")
+		out, err := w.gc(b, "--expire=now")
 		if err == nil || !strings.Contains(out, "cannot read the log of checkout "+shortID(w.id(a))) {
 			t.Fatalf("gc with a peer's packed-refs %q: %v\n%s", content, err, out)
 		}
@@ -232,9 +194,8 @@ func TestGCRefusesUnreadablePeer(t *testing.T) {
 	if err := os.Remove(packed); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		w.mustGC(b, "--expire=now", "--confirm-uploads-done")
-	}
+	w.mustGC(b, "--expire=now")
+	w.mustCleanup(b)
 	if !w.storeHas(b, b.folder, blob) {
 		t.Fatal("gc deleted a restored blob")
 	}
@@ -360,7 +321,7 @@ func TestGCFetchOnlyCheckout(t *testing.T) {
 	}
 	time.Sleep(1100 * time.Millisecond)
 	out := w.mustGC(c, "--expire=now")
-	if !strings.Contains(out, "wrote a new pack") {
+	if !strings.Contains(out, "rewrote ") {
 		t.Fatalf("gc from a fetch-only checkout:\n%s", out)
 	}
 	repo := dataPath(t, c.folder, id+".git")
@@ -458,9 +419,9 @@ func TestGCRepairFailureStops(t *testing.T) {
 	}
 }
 
-// TestGCConfirmUploadsDone: confirmation deletes the old packs at once, without
-// waiting for the new pack to age.
-func TestGCConfirmUploadsDone(t *testing.T) {
+// TestCleanupAssumeUploadsDone: after --gc, the cleanup without the wait deletes
+// the old pack at once and names the files it needs. Dry runs change nothing.
+func TestCleanupAssumeUploadsDone(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a, b := w.machine("a"), w.machine("b")
@@ -472,18 +433,40 @@ func TestGCConfirmUploadsDone(t *testing.T) {
 	blob := w.pushBigAway(b, x)
 	time.Sleep(1100 * time.Millisecond)
 
-	out := w.mustGC(b, "--expire=now")
-	if !strings.Contains(out, "wrote a new pack") || !strings.Contains(out, "--gc --confirm-uploads-done") {
-		t.Fatalf("first gc output:\n%s", out)
+	// dry runs the command dry, then for real, and returns the real output.
+	dry := func(run func(*machine, ...string) string, args ...string) string {
+		t.Helper()
+		before := folderSnapshot(t, b.folder)
+		plan := run(b, append(args, "--dry-run")...)
+		if after := folderSnapshot(t, b.folder); !maps.Equal(before, after) {
+			t.Fatalf("the dry run changed the folder:\n%s", plan)
+		}
+		out := run(b, args...)
+		for _, verb := range [][2]string{{"dropped ", "would drop   "}, {"deleted ", "would delete "}, {"rewrote ", "would rewrite"}, {"marked  ", "would mark   "}} {
+			plan = strings.ReplaceAll(plan, verb[1], verb[0])
+		}
+		// The time in "marked" may differ.
+		cut := func(s string) string { s, _, _ = strings.Cut(s, "for deletion after"); return s }
+		if cut(plan) != cut(out) {
+			t.Fatalf("dry run:\n%s\nrun:\n%s", plan, out)
+		}
+		return out
 	}
-	out = w.mustGC(b, "--expire=now", "--confirm-uploads-done")
-	if !strings.Contains(out, "deleted 1 pack(s)") {
-		t.Fatalf("confirmed gc output:\n%s", out)
+	out := dry(w.mustGC, "--expire=now")
+	if !strings.Contains(out, "rewrote  1 pack, ") || !strings.Contains(out, "(or immediately with manual --cleanup-assume-uploads-done)") {
+		t.Fatalf("gc output:\n%s", out)
+	}
+	out = dry(w.mustCleanup)
+	if !strings.Contains(out, "deleted  1 pack, ") || !strings.Contains(out, "these files must have uploaded:\n  v1-sha1/objects/pack/pack-") {
+		t.Fatalf("cleanup output:\n%s", out)
 	}
 	if w.storeHas(b, b.folder, blob) {
-		t.Fatal("the blob survived the confirmed run")
+		t.Fatal("the blob survived the cleanup")
 	}
 	if !w.storeHas(b, b.folder, x) {
 		t.Fatal("the kept commit was deleted")
+	}
+	if out := w.mustCleanup(b); out != "nothing to do\n" {
+		t.Fatalf("second cleanup output:\n%s", out)
 	}
 }

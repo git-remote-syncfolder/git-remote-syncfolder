@@ -2,7 +2,6 @@ package folder
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
@@ -12,6 +11,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"iter"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -26,12 +26,15 @@ type pack struct {
 	hashLen int
 	size    int64
 	mtime   time.Time
-	gen     int
+	marker  []byte // ID of the blob with which a pack says that it replaces this one
 }
 
-// packExpire is how old a pack must be to cover a deletion, so that a pack
-// this machine wrote has likely uploaded before the deletions it allows.
+// packExpire is how old a pack must be before the packs it replaces are deleted,
+// so that it has likely uploaded by then.
 const packExpire = 24 * time.Hour
+
+// mergeAt is how many packs of one size tier are merged.
+const mergeAt = 8
 
 // count returns the number of objects in the pack.
 func (p pack) count() int { return len(p.ids) / p.hashLen }
@@ -66,48 +69,57 @@ func (f Folder) completePacks() ([]pack, error) {
 	var packs []pack
 	for _, name := range names {
 		if p, ok := f.readPack(name, hashLen, newHash); ok {
-			p.gen = p.generation(newHash)
+			p.marker = markerID(name, newHash)
 			packs = append(packs, p)
 		}
 	}
 	return packs, nil
 }
 
-// generationPrefix starts a generation marker blob's content.
-const generationPrefix = "git-remote-syncfolder generation "
+// markerContent is the content of the blob with which a pack says that it
+// replaces the pack called name, whose objects it lacks are garbage.
+func markerContent(name string) string {
+	return "git-remote-syncfolder replaces " + strings.TrimSuffix(name, ".pack") + "\n"
+}
 
-// markerContent returns generation n's marker blob content.
-func markerContent(n int) string { return fmt.Sprintf("%s%d\n", generationPrefix, n) }
-
-// markerID returns the object ID of generation n's marker blob.
-func markerID(n int, newHash func() hash.Hash) []byte {
-	content := markerContent(n)
+// markerID returns the object ID of the marker for the pack called name.
+func markerID(name string, newHash func() hash.Hash) []byte {
+	content := markerContent(name)
 	h := newHash()
-	fmt.Fprintf(h, "blob %d\x00", len(content))
-	h.Write([]byte(content))
+	fmt.Fprintf(h, "blob %d\x00%s", len(content), content)
 	return h.Sum(nil)
 }
 
-// generation returns the highest n for which the pack holds markers 1 to n.
-func (p pack) generation(newHash func() hash.Hash) int {
-	has := func(n int) bool {
-		for i := 1; i <= n; i++ {
-			if !p.hasID(markerID(i, newHash)) {
-				return false
-			}
-		}
+// replaces reports whether p is redundant next to q: q names p in a marker or
+// holds all its objects. Of packs with equal objects, the first by name stays. A
+// marker is part of the pack's name, so packs never replace each other.
+func (q pack) replaces(p pack) bool {
+	if q.name == p.name {
+		return false
+	}
+	if q.hasID(p.marker) {
 		return true
 	}
-	lo, hi := 0, p.count()
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if has(mid) {
-			lo = mid
-		} else {
-			hi = mid - 1
+	if q.count() < p.count() || q.count() == p.count() && q.name > p.name {
+		return false
+	}
+	for id := range p.each() {
+		if !q.hasID([]byte(id)) {
+			return false
 		}
 	}
-	return lo
+	return true
+}
+
+// each yields the pack's raw object IDs.
+func (p pack) each() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for off := 0; off+p.hashLen <= len(p.ids); off += p.hashLen {
+			if !yield(string(p.ids[off : off+p.hashLen])) {
+				return
+			}
+		}
+	}
 }
 
 // hasID reports whether the pack holds id, by binary search in its sorted IDs.
@@ -266,12 +278,6 @@ func parsePackIndex(data []byte, hashLen int, newHash func() hash.Hash) (packInd
 		}
 	}
 	return packIndex{ids: ids, packSum: data[len(data)-2*hashLen : len(data)-hashLen]}, nil
-}
-
-// compareRank orders packs by generation, highest first, then by object count,
-// most first, then by name.
-func compareRank(a, b pack) int {
-	return cmp.Or(cmp.Compare(b.gen, a.gen), cmp.Compare(b.count(), a.count()), strings.Compare(a.name, b.name))
 }
 
 // tier returns floor(log8(size)), the pack's size tier.

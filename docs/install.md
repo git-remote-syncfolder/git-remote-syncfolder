@@ -7,6 +7,11 @@ and VS Code load the login-shell environment at startup, so restart them after i
 macOS, for apps that don't, set the `PATH` for all apps with
 `sudo launchctl config user path "$PATH"` and reboot.
 
+## Requirements
+
+- macOS, Linux or Windows.
+- Git 2.43 or newer; on Windows, [Git for Windows](https://gitforwindows.org/).
+
 ## Homebrew
 
     brew install git-remote-syncfolder/tap/git-remote-syncfolder

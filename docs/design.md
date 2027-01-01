@@ -1,11 +1,11 @@
 # Design
 
-Git wants one answer to “where does `main` point?” But two machines can push different
-answers before their folders sync. If both wrote their answer to the same file in the folder, one
-answer could get lost.
+For each branch and tag, Git wants one answer to “what does it point to?” But two machines can
+push different answers before their folders sync. If both wrote their answer to the same file in the
+folder, one answer could get lost.
 
 So `git-remote-syncfolder` gives **each checkout its own push log**. No two checkouts write
-the same file.
+the same log.
 
 1. **Push:** store the new Git objects. Then add one entry per changed branch or tag to your
    own log.
@@ -210,9 +210,10 @@ The cache may be unable to store a ref name. Then the helper skips it and warns.
    `{checkout ID}.git/syncfolder/`, then move it to `objects/pack/`. Move the index last.
 6. **Write the log.** Add one log commit and move `refs/syncfolder/log` to it. Now the push
    counts.
-7. **Clean up.**
+7. **Tidy up.**
    - Update the recovery snapshot. Skip refs that cannot be stored.
-   - [Combine shared packs](#combining-packs).
+   - [Merge small packs](#merging-small-packs).
+   - Run the [automatic cleanup](#cleanup).
    - Repack this checkout's log with `git repack --geometric=2`.
    - If 16 or more snapshot refs are single files, pack them into `packed-refs`. This does not
      count refs that Git never packs, such as `refs/bisect/`. The log ref always stays its own
@@ -251,11 +252,11 @@ published, then `main`, then the first branch by name. If you pushed that branch
 
 ## Missing objects
 
-After packs are combined, the deletion of an old pack can arrive before the new pack. Then
+The deletion of an old pack can arrive before the new pack that replaces it. Then
 objects are missing for a while. The helper keeps the refs it has accepted. A fetch or push fails
 if it needs a missing tip. A gap deeper in the history can also stop a transfer.
 
-**Repair** runs before each push, also before a dry run, and before `--gc`:
+**Repair** runs before each push, including a dry run, and before `--gc`, but not before `--gc --dry-run`:
 
 1. Check the tips of all entries that are not replaced, and all commits below them.
 2. Is something missing? Look for it in your own repository. Put what you have into a new pack.
@@ -266,20 +267,32 @@ A failed repair stops the push.
 If a machine is lost before it uploaded its pack, push from a checkout that still has the
 commits. Or restore the pack with the version history of your sync tool.
 
-## Storage maintenance
+## Push, garbage collection and cleanup
 
-There are two waiting times:
+All checkouts share the packs in `objects/pack/`. These operations change them:
 
-- **Two weeks** (the default) protect checkouts that have not synced for a while.
-- **One day** gives a new pack time to upload before the old packs are deleted.
+| Operation | Content | Runs | Wait |
+| --- | --- | --- | --- |
+| [Push](#push-add-one-log-commit) | added | `git push` | none |
+| [Garbage collection](#garbage-collection) | deleted if nobody needs it | `--gc` | two weeks, or `--expire` |
+| [Automatic cleanup](#cleanup) | kept if needed | after each push and `--gc` | one day |
+| [Manual cleanup](#cleanup) | kept if needed | `--cleanup-assume-uploads-done` | none |
+
+The waits have different reasons:
+
+- **Two weeks** protect content that a checkout may still need, because it has not synced for a while.
+- **One day** gives a new pack time to upload before the old one is deleted.
+
+![After two weeks, GC copies A into a new pack. A day later, the next cleanup deletes the old pack, leaving A and C.](gc.gif)
 
 ### Garbage collection
 
-Only `--gc` deletes project data that nobody needs. `--expire` sets the limit. The default is
-`2.weeks.ago`.
+**Garbage** is content that no branch or tag needs, and that became unneeded before the limit,
+`--expire`.
 
 1. **Refresh and repair.** Stop if needed objects are missing, or if Git cannot read a changed log
-   of an accepted checkout. Otherwise something that is still in use could look like garbage.
+   of an accepted checkout. Otherwise something that is still in use could look like garbage. A dry
+   run repairs nothing.
 2. **Find what to keep:** everything reachable from
    - entries that are not replaced, and
    - entries that were first replaced at the limit or later.
@@ -288,50 +301,55 @@ Only `--gc` deletes project data that nobody needs. `--expire` sets the limit. T
 3. **Find the garbage:** everything reachable from entries that were first replaced before the
    limit, minus what to keep. Check both sets completely, because a file can be removed and come
    back later. Leave all other objects alone. They may belong to a push that is still syncing.
-4. **Combine packs** and leave out the garbage. Only packs older than the limit lose garbage. An
-   old pack with nothing but garbage is deleted at once.
-
-**Why can this take two runs?** A pack is one file. In this picture, commits A and B are in the
-same pack, but only B is garbage.
-
-![After the two-week grace period, GC copies A into a new pack. A day later, another run deletes the old pack, leaving A and C.](gc.gif)
+4. **Remove the garbage** from packs older than the limit. A younger pack may belong to a push whose
+   log has not arrived yet.
+   - A pack with only garbage is deleted at once. Nothing has to upload first.
+   - From all other packs with garbage, copy the rest into one new pack. It names the old packs,
+     which makes them redundant.
+5. **Run the automatic cleanup.**
 
 Sometimes a machine still needs objects that another machine deleted. This can happen if it was
 offline longer than the limit, if a clock is wrong, or if a checkout was copied. Its next push
 restores what its own repository still has.
 
-### Combining packs
+### Merging small packs
 
-Each push and each `--gc` tidy up the packs in the same way. A push keeps every object. Only
-complete packs with a correct checksum take part.
+Pushes add packs. So that they do not pile up, each push also merges small packs:
 
-1. **Sort the packs.** First by highest generation, then by most objects, then by name. All
-   machines get the same order. So two machines never delete each other's last copy.
-2. **Find packs that are not needed.** A pack is *covered* if packs earlier in the order hold
-   everything it must keep. Those packs must not be older than it. Several packs can cover it
-   together.
-3. **Delete covered packs**, but only if each object to keep is in a covering pack that is at
-   least one day old.
-   `--gc --confirm-uploads-done` skips this wait.
-4. **Choose packs to merge.** Group the other packs by size, in powers of eight. Take the group
-   with the smallest packs that has at least eight of them. `--gc` also takes packs that can lose
-   garbage.
-5. **Write at most one new pack.** If garbage is left out, also leave out objects that are
-   already covered. A later run deletes the old packs, even with `--confirm-uploads-done`.
+1. Group the packs that are not [redundant](#cleanup) by size, in powers of eight.
+2. Take the group with the smallest packs that has at least eight of them.
+3. Write one pack with all their objects. This makes them redundant.
 
-**Generation:** a pack without garbage can be smaller than the packs it replaces. It must still
-come first in the order, so it gets a higher generation: one more than the highest at the start of
-the run. The pack stores generation `n` as small marker objects 1 to `n`. Each holds the line
-`git-remote-syncfolder generation {number}`, with a line break at the end.
+Only complete packs with a correct checksum take part.
 
-A pack that leaves out garbage always gets new markers. A merge that keeps everything needs no new
-markers if it holds more objects than every input. Then it comes first anyway.
+### Cleanup
+
+A pack is **redundant** if one other pack, which is not older,
+
+- holds all its objects, or
+- names it. `--gc` does this when it copies a pack without its garbage.
+
+The cleanup deletes redundant packs and nothing else. The automatic cleanup waits until the other pack
+is at least one day old. The manual cleanup does not wait.
+
+It deletes a pack only if that pack and the one that replaces it are complete and have a correct checksum.
+
+**Two machines never delete each other's last copy:**
+
+- If two packs hold the same objects, only the one whose name comes later can be redundant.
+- A pack names another with a small object that holds the line
+  `git-remote-syncfolder replaces pack-{hash}`, with a line break at the end. The hash of a pack
+  covers all its objects, so two packs cannot name each other.
+
+**Pushing garbage again** can create a pack with the same hash as an old one that another pack names.
+Then a cleanup could delete the new pack. So the helper makes the new pack name the old one too, which
+changes its hash.
 
 **Age:** the age of a pack is its file modification time. A time in the future counts as now. A
 merged pack gets the current time, or that of its newest input if that is later.
 
-The one-day wait is only an estimate. It can be too short if a machine sleeps, or if the sync tool
-changes file times.
+The one-day wait is a heuristic, because there is no generic way to know whether a file has uploaded. It
+can be too short if a machine sleeps, or if the sync tool changes file times.
 
 ## Folder and checkout identity
 
